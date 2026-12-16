@@ -13,6 +13,58 @@ use windows_sys::{
     core::w,
 };
 
+pub fn fullscreen(hwnd: HWND, saved: &mut WINDOWPLACEMENT, enable: bool) {
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+        if enable {
+            saved.length = size_of::<WINDOWPLACEMENT>() as u32;
+            GetWindowPlacement(hwnd, saved);
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info);
+            let r = info.rcMonitor;
+            SetWindowLongW(hwnd, GWL_STYLE, (style & !WS_OVERLAPPEDWINDOW) as i32);
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                flags,
+            );
+        } else {
+            SetWindowLongW(hwnd, GWL_STYLE, (style | WS_OVERLAPPEDWINDOW) as i32);
+            SetWindowPlacement(hwnd, saved);
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                0,
+                0,
+                0,
+                0,
+                flags | SWP_NOMOVE | SWP_NOSIZE,
+            );
+        }
+    }
+}
+
+pub fn cursor(view: &View) {
+    use kite::ui::Action::*;
+    unsafe {
+        let icon = match view.hover {
+            _ if view.hidden => null_mut(),
+            None | Some(Video) => LoadCursorW(null_mut(), IDC_ARROW),
+            Some(Handle(_)) => LoadCursorW(null_mut(), IDC_SIZEWE),
+            Some(_) => LoadCursorW(null_mut(), IDC_HAND),
+        };
+        SetCursor(icon);
+    }
+}
+
 pub const CLOSE: u32 = WM_APP + 2;
 const VIDEO_ID: i32 = 101;
 
@@ -103,6 +155,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             }
             WM_SIZE if w != SIZE_MINIMIZED as usize => resize(hwnd),
             WM_ERASEBKGND => return 1,
+            WM_SETCURSOR if l as u16 == HTCLIENT as u16 => {
+                VIEW.with_borrow(cursor);
+                return 1;
+            }
             WM_PAINT => {
                 VIEW.with_borrow(|v| crate::paint::draw(hwnd, v, &layout(hwnd, v), scale(hwnd)))
             }

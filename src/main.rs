@@ -31,10 +31,32 @@ struct App {
     drag: Option<(Action, f32)>,
     export_result: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     close_after_export: bool,
+    placement: WINDOWPLACEMENT,
+    hidden_cursor: POINT,
     closing: bool,
 }
 
 impl App {
+    fn fullscreen(&mut self) {
+        self.view.fullscreen = !self.view.fullscreen;
+        self.view.hidden = false;
+        self.view.hover = None;
+        window::fullscreen(self.hwnd, &mut self.placement, self.view.fullscreen);
+        self.show_controls();
+    }
+
+    fn show_controls(&mut self) {
+        self.view.hidden = false;
+        unsafe {
+            if self.view.fullscreen {
+                SetTimer(self.hwnd, 2, 2000, None);
+            } else {
+                KillTimer(self.hwnd, 2);
+            }
+        }
+        window::cursor(&self.view);
+    }
+
     fn export_menu(&mut self) {
         let labels = [
             "Fast copy   ·   Keyframes".into(),
@@ -225,6 +247,7 @@ impl App {
             Some(Action::Back) => self.key(VK_LEFT, false),
             Some(Action::Forward) => self.key(VK_RIGHT, false),
             Some(Action::Rate) => self.speed_menu(),
+            Some(Action::Fullscreen) => self.fullscreen(),
             Some(Action::Mode) => self.export_menu(),
             Some(Action::Export) => self.export(),
             Some(Action::Mute) => self.key(VK_M, false),
@@ -267,6 +290,7 @@ impl App {
         self.view.playing_file = true;
         self.view.ended = false;
         self.view.trim = false;
+        self.show_controls();
         self.view.notice = Some("Opening…".into());
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         unsafe {
@@ -309,6 +333,8 @@ impl App {
             VK_UP => self.volume(self.view.volume + 5.),
             VK_DOWN => self.volume(self.view.volume - 5.),
             VK_M if !repeat => self.send(&["cycle", "mute"]),
+            VK_F | VK_F11 if !repeat => self.fullscreen(),
+            VK_ESCAPE if self.view.fullscreen => self.fullscreen(),
             VK_T if !repeat => self.view.trim = !self.view.trim,
             VK_E if !repeat && self.view.trim => self.export(),
             VK_I if !repeat => self.mark(Edge::In, self.view.time.position()),
@@ -341,7 +367,10 @@ impl App {
                 }
                 Event::Failure(e) => {
                     v.playing_file = false;
-                    v.notice = Some(format!("Cannot play this file. {e}"));
+                    if v.fullscreen {
+                        self.fullscreen();
+                    }
+                    self.view.notice = Some(format!("Cannot play this file. {e}"));
                     self.file = None;
                     unsafe {
                         SetWindowTextW(self.hwnd, w!("Kite"));
@@ -375,8 +404,47 @@ impl App {
                     self.view.notice = None;
                 }
             }
-            WM_KEYDOWN if !self.closing => self.key(msg.wParam as u16, msg.lParam & (1 << 30) != 0),
+            WM_TIMER if msg.wParam == 2 => {
+                unsafe {
+                    KillTimer(self.hwnd, 2);
+                }
+                if self.view.fullscreen
+                    && !self.view.trim
+                    && self.drag.is_none()
+                    && matches!(self.view.hover, None | Some(Action::Video))
+                {
+                    self.view.hidden = true;
+                    unsafe {
+                        GetCursorPos(&mut self.hidden_cursor);
+                    }
+                    window::cursor(&self.view);
+                }
+            }
+            WM_KEYDOWN if !self.closing => {
+                if self.view.fullscreen {
+                    self.show_controls();
+                }
+                self.key(msg.wParam as u16, msg.lParam & (1 << 30) != 0)
+            }
+            WM_LBUTTONDBLCLK if !self.closing && self.view.playing_file => {
+                if self.view.hover == Some(Action::Video) {
+                    self.toggle();
+                    self.fullscreen();
+                }
+            }
             WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE if !self.closing => {
+                // Expanding the child also posts WM_MOUSEMOVE for a stationary cursor.
+                if msg.message == WM_MOUSEMOVE
+                    && self.view.hidden
+                    && self.hidden_cursor.x == msg.pt.x
+                    && self.hidden_cursor.y == msg.pt.y
+                {
+                    return true;
+                }
+                let was_hidden = self.view.hidden;
+                if self.view.fullscreen {
+                    self.show_controls();
+                }
                 let scale = window::scale(self.hwnd);
                 let x = msg.lParam as i16 as f32 / scale;
                 let y = (msg.lParam >> 16) as i16 as f32 / scale;
@@ -386,10 +454,11 @@ impl App {
                     self.drag_to(x, msg.message == WM_LBUTTONUP || msg.wParam & 1 == 0);
                 } else {
                     let hit = window::layout(self.hwnd, &self.view).hit(x, y);
-                    if hit == self.view.hover {
+                    if !was_hidden && hit == self.view.hover {
                         return true;
                     }
                     self.view.hover = hit;
+                    window::cursor(&self.view);
                     unsafe {
                         TrackMouseEvent(&mut TRACKMOUSEEVENT {
                             cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -449,6 +518,8 @@ fn main() {
             drag: None,
             export_result: None,
             close_after_export: false,
+            placement: WINDOWPLACEMENT::default(),
+            hidden_cursor: POINT::default(),
             closing: false,
         }
         .run(),
