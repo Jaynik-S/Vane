@@ -7,7 +7,7 @@ pub enum Edge {
     Out,
 }
 
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Timeline {
     duration: f64,
     position: f64,

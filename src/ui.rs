@@ -25,7 +25,7 @@ pub enum Action {
     Video,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct View {
     pub playing_file: bool,
     pub paused: bool,

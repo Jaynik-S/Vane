@@ -17,9 +17,9 @@ const PANEL: u32 = 0xff232831;
 const HOT: u32 = 0xff303741;
 
 pub fn draw(hwnd: HWND, v: &View, p: &Layout, s: f32) {
-    Canvas::paint(hwnd, p.width, p.height, p.top, s, BG, |c| {
+    Canvas::paint(hwnd, p.width, p.height, p.top, s, BG, |c, dirty_height| {
         if v.playing_file {
-            transport(c, v, p);
+            transport(c, v, p, dirty_height);
         } else {
             welcome(c, v, p);
         }
@@ -96,7 +96,7 @@ fn chevron(c: &Canvas, x: f32, y: f32) {
     );
 }
 
-fn transport(c: &mut Canvas, v: &View, p: &Layout) {
+fn transport(c: &mut Canvas, v: &View, p: &Layout, dirty_height: f32) {
     let w = p.width;
     let row = p.top + 54.;
     let time = v.time;
@@ -111,6 +111,18 @@ fn transport(c: &mut Canvas, v: &View, p: &Layout) {
         c.line([(rail.x, y), (play, y)], 4., MINT);
     }
     c.circle(play, y, if v.hover == Some(Seek) { 7. } else { 5.5 }, WHITE);
+    for &(a, r) in &p.buttons {
+        if let Handle(_) = a {
+            let (x, y) = r.center();
+            let color = if v.hover == Some(a) { LIGHT } else { MINT };
+            c.rounded(Rect::centered(x, y, 10., 24.), 3., color);
+            c.line([(x, y - 4.), (x, y + 4.)], 1.6, INK);
+        }
+    }
+    // During normal playback only the rail moves between clock ticks.
+    if dirty_height <= 32. {
+        return;
+    }
     c.line([(56., row - 9.), (56., row + 9.)], 1., FAINT);
     let time_width = if time.duration() >= 3600. { 170. } else { 120. };
     c.text(
@@ -259,10 +271,6 @@ fn transport(c: &mut Canvas, v: &View, p: &Layout) {
                         );
                     }
                 }
-            }
-            Handle(_) => {
-                c.rounded(Rect::centered(x, y, 10., 24.), 3., accent);
-                c.line([(x, y - 4.), (x, y + 4.)], 1.6, INK);
             }
             Mark(edge) => {
                 let (key, t) = if edge == Edge::In {

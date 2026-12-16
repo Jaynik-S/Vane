@@ -44,13 +44,13 @@ impl Canvas {
         top: f32,
         s: f32,
         background: u32,
-        draw: impl FnOnce(&mut Self),
+        draw: impl FnOnce(&mut Self, f32),
     ) {
         unsafe {
             let mut ps = PAINTSTRUCT::default();
             let screen = BeginPaint(hwnd, &mut ps);
             let y = (top * s).round() as i32;
-            let h = (height * s).round() as i32 - y;
+            let h = ((height * s).round() as i32).min(ps.rcPaint.bottom) - y;
             let w = (width * s).round() as i32;
             if h > 0 && w > 0 {
                 let dc = CreateCompatibleDC(screen);
@@ -64,9 +64,9 @@ impl Canvas {
                     GdipTranslateWorldTransform(g, 0., -top, MatrixOrderPrepend);
                     let mut canvas = Canvas {
                         g,
-                        labels: Vec::with_capacity(10),
+                        labels: Vec::new(),
                     };
-                    draw(&mut canvas);
+                    draw(&mut canvas, h as f32 / s);
                     GdipDeleteGraphics(g);
                     SetBkMode(dc, TRANSPARENT as i32);
                     for (r, label, size, weight, color) in canvas.labels {

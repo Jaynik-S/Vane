@@ -117,16 +117,36 @@ fn resize(hwnd: HWND) {
 }
 
 pub fn refresh(hwnd: HWND, view: &View) {
-    let resize_needed = VIEW.with_borrow_mut(|v| {
+    let (resize_needed, track_only, changed) = VIEW.with_borrow_mut(|v| {
+        if v == view {
+            return (false, false, false);
+        }
         let old = (v.playing_file, v.trim, v.hidden);
+        let previous = v.time.position();
+        v.time.set_position(view.time.position());
+        let second = |t: f64| (t * 1000.).round() as u64 / 1000;
+        let track_only =
+            v.playing_file && v == view && second(previous) == second(view.time.position());
         v.clone_from(view);
-        old != (v.playing_file, v.trim, v.hidden)
+        (old != (v.playing_file, v.trim, v.hidden), track_only, true)
     });
     if resize_needed {
         resize(hwnd);
-    } else if !view.hidden {
+    } else if !view.hidden && changed {
         unsafe {
-            InvalidateRect(hwnd, null(), 0);
+            if track_only {
+                let s = scale(hwnd);
+                let p = layout(hwnd, view);
+                let band = RECT {
+                    left: 0,
+                    top: (p.top * s).round() as i32,
+                    right: (p.width * s).round() as i32,
+                    bottom: ((p.top + 31.) * s).round() as i32,
+                };
+                InvalidateRect(hwnd, &band, 0);
+            } else {
+                InvalidateRect(hwnd, null(), 0);
+            }
         }
     }
 }
