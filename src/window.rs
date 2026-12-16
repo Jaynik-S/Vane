@@ -197,6 +197,7 @@ pub fn create() -> Result<(HWND, HWND), String> {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let instance = GetModuleHandleW(null());
         let class = WNDCLASSW {
+            hIcon: LoadIconW(instance, std::ptr::without_provenance(1)),
             lpfnWndProc: Some(procedure),
             hInstance: instance,
             lpszClassName: w!("Kite.Player"),
