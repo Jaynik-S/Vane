@@ -1,0 +1,183 @@
+use kite::ui::{Layout, View};
+use std::{
+    cell::RefCell,
+    ptr::{null, null_mut},
+};
+use windows_sys::{
+    Win32::{
+        Foundation::*,
+        Graphics::{Dwm::*, Gdi::*},
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{HiDpi::*, WindowsAndMessaging::*},
+    },
+    core::w,
+};
+
+pub const CLOSE: u32 = WM_APP + 2;
+const VIDEO_ID: i32 = 101;
+
+// Win32 may send WM_SIZE/WM_PAINT recursively (e.g. during a system dialog).
+// Keep only a paint snapshot here, never a reference into the mutable player.
+thread_local! { static VIEW: RefCell<View> = RefCell::new(View::default()); }
+
+pub fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+pub fn scale(hwnd: HWND) -> f32 {
+    unsafe { GetDpiForWindow(hwnd) as f32 / 96. }
+}
+
+pub fn layout(hwnd: HWND, view: &View) -> Layout {
+    let mut rect = RECT::default();
+    unsafe {
+        GetClientRect(hwnd, &mut rect);
+    }
+    let s = scale(hwnd);
+    Layout::new(view, rect.right as f32 / s, rect.bottom as f32 / s)
+}
+
+fn resize(hwnd: HWND) {
+    unsafe {
+        let video = GetDlgItem(hwnd, VIDEO_ID);
+        if video.is_null() {
+            return;
+        }
+        let p = VIEW.with_borrow(|v| layout(hwnd, v));
+        let s = scale(hwnd);
+        SetWindowPos(
+            video,
+            null_mut(),
+            0,
+            0,
+            (p.width * s).round() as i32,
+            (p.top * s).round() as i32,
+            SWP_NOACTIVATE
+                | SWP_NOZORDER
+                | if p.top > 0. {
+                    SWP_SHOWWINDOW
+                } else {
+                    SWP_HIDEWINDOW
+                },
+        );
+        InvalidateRect(hwnd, null(), 0);
+    }
+}
+
+pub fn refresh(hwnd: HWND, view: &View) {
+    let resize_needed = VIEW.with_borrow_mut(|v| {
+        let old = (v.playing_file, v.trim, v.hidden);
+        v.clone_from(view);
+        old != (v.playing_file, v.trim, v.hidden)
+    });
+    if resize_needed {
+        resize(hwnd);
+    } else if !view.hidden {
+        unsafe {
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+}
+
+unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_GETMINMAXINFO => {
+                let s = scale(hwnd);
+                (*(l as *mut MINMAXINFO)).ptMinTrackSize = POINT {
+                    x: (740. * s) as i32,
+                    y: (426. * s) as i32,
+                };
+            }
+            WM_DPICHANGED => {
+                let r = &*(l as *const RECT);
+                SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+            }
+            WM_SIZE if w != SIZE_MINIMIZED as usize => resize(hwnd),
+            WM_ERASEBKGND => return 1,
+            WM_PAINT => {
+                VIEW.with_borrow(|v| crate::paint::draw(hwnd, v, &layout(hwnd, v), scale(hwnd)))
+            }
+            WM_CLOSE => {
+                PostMessageW(hwnd, CLOSE, 0, 0);
+            }
+            WM_DESTROY => PostQuitMessage(0),
+            _ => return DefWindowProcW(hwnd, msg, w, l),
+        }
+        0
+    }
+}
+
+pub fn create() -> Result<(HWND, HWND), String> {
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let instance = GetModuleHandleW(null());
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(procedure),
+            hInstance: instance,
+            lpszClassName: w!("Kite.Player"),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            style: CS_DBLCLKS,
+            ..Default::default()
+        };
+        if RegisterClassW(&class) == 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let s = GetDpiForSystem() as f32 / 96.;
+        let width = ((960. * s) as i32).min(GetSystemMetrics(SM_CXSCREEN));
+        let height = ((664. * s) as i32).min(GetSystemMetrics(SM_CYSCREEN) - 64);
+        let hwnd = CreateWindowExW(
+            WS_EX_ACCEPTFILES,
+            class.lpszClassName,
+            w!("Kite"),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            width,
+            height,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        if hwnd.is_null() {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let dark: i32 = 1;
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&dark as *const i32).cast(),
+            4,
+        );
+        // The host consumes input. mpv's nested window only presents frames.
+        let video = CreateWindowExW(
+            0,
+            w!("STATIC"),
+            null(),
+            WS_CHILD | WS_DISABLED | WS_CLIPCHILDREN,
+            0,
+            0,
+            width,
+            height,
+            hwnd,
+            VIDEO_ID as HMENU,
+            instance,
+            null(),
+        );
+        if video.is_null() {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        ShowWindow(hwnd, SW_SHOW);
+        UpdateWindow(hwnd);
+        Ok((hwnd, video))
+    }
+}
