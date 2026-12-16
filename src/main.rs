@@ -5,6 +5,7 @@ mod dialog;
 mod paint;
 mod window;
 use kite::{
+    export::{self, Mode},
     player::{Event, Player, WAKE},
     timeline::{Edge, RATES, Timeline, step_rate},
     ui::{Action, View},
@@ -28,10 +29,120 @@ struct App {
     view: View,
     file: Option<PathBuf>,
     drag: Option<(Action, f32)>,
+    export_result: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    close_after_export: bool,
     closing: bool,
 }
 
 impl App {
+    fn export_menu(&mut self) {
+        let labels = [
+            "Fast copy   ·   Keyframes".into(),
+            "Precise   ·   MP4".into(),
+        ];
+        let current = usize::from(self.view.mode == Mode::Precise);
+        if let Some(index) = dialog::menu(self.hwnd, &labels, current) {
+            self.view.mode = if index == 0 {
+                Mode::Fast
+            } else {
+                Mode::Precise
+            };
+        }
+        self.poll();
+    }
+
+    fn export(&mut self) {
+        if self.view.exporting {
+            return;
+        }
+        let Some(input) = self.file.clone() else {
+            return;
+        };
+        let mode = self.view.mode;
+        let time = self.view.time;
+        if time.duration() <= 0. {
+            return;
+        }
+        let stem = input.file_stem().unwrap_or_default().to_string_lossy();
+        let ext = mode.extension(&input);
+        let name = format!("{stem} - clip.{ext}");
+        let result = dialog::choose(self.hwnd, Some((&name, &ext)));
+        self.poll();
+        let dest = match result {
+            Ok(Some(dest)) => dest,
+            Ok(None) => return,
+            Err(e) => {
+                self.view.notice = Some(e);
+                return;
+            }
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let hwnd = self.hwnd as usize;
+        self.view.exporting = true;
+        self.view.notice = Some("Exporting…".into());
+        self.export_result = Some(rx);
+        std::thread::spawn(move || {
+            let result = export::run(&input, time, mode, &dest);
+            let _ = tx.send(result);
+            unsafe {
+                PostMessageW(hwnd as HWND, WAKE, 0, 0);
+            }
+        });
+    }
+
+    fn check_export(&mut self) {
+        let Some(rx) = &self.export_result else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err("Export worker stopped.".into()),
+        };
+        self.export_result = None;
+        self.view.exporting = false;
+        match result {
+            Ok(()) => {
+                self.view.notice = Some("Clip saved".into());
+                unsafe {
+                    SetTimer(self.hwnd, 1, 3500, None);
+                }
+            }
+            Err(e) => {
+                self.view.notice = None;
+                unsafe {
+                    MessageBoxW(
+                        self.hwnd,
+                        wide(&e).as_ptr(),
+                        w!("Could not export clip"),
+                        MB_ICONERROR,
+                    );
+                }
+                self.poll();
+            }
+        }
+        if self.close_after_export {
+            self.close();
+        }
+    }
+
+    fn close(&mut self) {
+        if self.view.exporting {
+            self.close_after_export = true;
+            self.send(&["set", "pause", "yes"]);
+            self.view.notice = Some("Closing after export…".into());
+            return;
+        }
+        self.closing = true;
+        if self.player.is_some() {
+            self.send(&["quit"]);
+        } else {
+            unsafe {
+                DestroyWindow(self.hwnd);
+            }
+        }
+    }
+
     fn mark(&mut self, edge: Edge, seconds: f64) {
         self.view.trim = true;
         self.view.notice = if self.view.time.mark(edge, seconds) {
@@ -114,6 +225,8 @@ impl App {
             Some(Action::Back) => self.key(VK_LEFT, false),
             Some(Action::Forward) => self.key(VK_RIGHT, false),
             Some(Action::Rate) => self.speed_menu(),
+            Some(Action::Mode) => self.export_menu(),
+            Some(Action::Export) => self.export(),
             Some(Action::Mute) => self.key(VK_M, false),
             Some(Action::Trim) => self.view.trim = !self.view.trim,
             Some(Action::Mark(edge)) => self.mark(edge, self.view.time.position()),
@@ -197,6 +310,7 @@ impl App {
             VK_DOWN => self.volume(self.view.volume - 5.),
             VK_M if !repeat => self.send(&["cycle", "mute"]),
             VK_T if !repeat => self.view.trim = !self.view.trim,
+            VK_E if !repeat && self.view.trim => self.export(),
             VK_I if !repeat => self.mark(Edge::In, self.view.time.position()),
             VK_O if !repeat && !ctrl => self.mark(Edge::Out, self.view.time.position()),
             VK_ESCAPE => self.view.trim = false,
@@ -213,6 +327,7 @@ impl App {
     }
 
     fn poll(&mut self) {
+        self.check_export();
         while let Some(ev) = self.player.as_mut().and_then(Player::poll) {
             let v = &mut self.view;
             match ev {
@@ -251,14 +366,13 @@ impl App {
     fn message(&mut self, msg: &MSG) -> bool {
         match msg.message {
             WAKE => self.poll(),
-            window::CLOSE if !self.closing => {
-                self.closing = true;
-                if self.player.is_some() {
-                    self.send(&["quit"]);
-                } else {
-                    unsafe {
-                        DestroyWindow(self.hwnd);
-                    }
+            window::CLOSE if !self.closing => self.close(),
+            WM_TIMER if msg.wParam == 1 => {
+                unsafe {
+                    KillTimer(self.hwnd, 1);
+                }
+                if self.view.notice.as_deref() == Some("Clip saved") {
+                    self.view.notice = None;
                 }
             }
             WM_KEYDOWN if !self.closing => self.key(msg.wParam as u16, msg.lParam & (1 << 30) != 0),
@@ -333,6 +447,8 @@ fn main() {
             view: View::default(),
             file: None,
             drag: None,
+            export_result: None,
+            close_after_export: false,
             closing: false,
         }
         .run(),
