@@ -26,6 +26,7 @@ struct App {
     hwnd: HWND,
     video: HWND,
     player: Option<Player>,
+    requested_speed: f64,
     view: View,
     file: Option<PathBuf>,
     drag: Option<(Action, f32)>,
@@ -220,6 +221,13 @@ impl App {
         }
     }
 
+    fn speed(&mut self, rate: f64) {
+        // Key repeats can arrive before the preceding speed notification.
+        // Step from the last request and display only the confirmed rate.
+        self.requested_speed = rate;
+        self.send(&["set", "speed", &rate.to_string()]);
+    }
+
     fn speed_menu(&mut self) {
         let labels = RATES.map(|s| format!("{s}×"));
         let selected = RATES
@@ -227,7 +235,7 @@ impl App {
             .position(|&s| (s - self.view.speed).abs() < 0.01)
             .unwrap_or(3);
         if let Some(index) = dialog::menu(self.hwnd, &labels, selected) {
-            self.send(&["set", "speed", &RATES[index].to_string()]);
+            self.speed(RATES[index]);
         }
         self.poll();
     }
@@ -330,8 +338,12 @@ impl App {
             VK_SPACE if !repeat => self.toggle(),
             VK_LEFT => self.send(&["seek", "-5", "relative+exact"]),
             VK_RIGHT => self.send(&["seek", "5", "relative+exact"]),
-            VK_UP => self.volume(self.view.volume + 5.),
-            VK_DOWN => self.volume(self.view.volume - 5.),
+            VK_UP | VK_DOWN => {
+                self.send(&["add", "volume", if key == VK_UP { "5" } else { "-5" }]);
+                if self.view.muted {
+                    self.send(&["set", "mute", "no"]);
+                }
+            }
             VK_M if !repeat => self.send(&["cycle", "mute"]),
             VK_F | VK_F11 if !repeat => self.fullscreen(),
             VK_ESCAPE if self.view.fullscreen => self.fullscreen(),
@@ -343,10 +355,10 @@ impl App {
             VK_HOME => self.send(&["seek", "0", "absolute+exact"]),
             VK_OEM_PERIOD => self.send(&["frame-step"]),
             VK_OEM_COMMA => self.send(&["frame-back-step"]),
-            VK_0 | VK_NUMPAD0 => self.send(&["set", "speed", "1"]),
+            VK_0 | VK_NUMPAD0 => self.speed(1.),
             VK_OEM_PLUS | VK_ADD | VK_OEM_MINUS | VK_SUBTRACT => {
-                let rate = step_rate(self.view.speed, matches!(key, VK_OEM_PLUS | VK_ADD));
-                self.send(&["set", "speed", &rate.to_string()]);
+                let rate = step_rate(self.requested_speed, matches!(key, VK_OEM_PLUS | VK_ADD));
+                self.speed(rate);
             }
             _ => (),
         }
@@ -513,6 +525,7 @@ fn main() {
             hwnd,
             video,
             player: None,
+            requested_speed: 1.0,
             view: View::default(),
             file: None,
             drag: None,
