@@ -1,18 +1,21 @@
 #![windows_subsystem = "windows"]
 
+mod dialog;
 mod paint;
 mod window;
 use kite::{
     player::{Event, Player, WAKE},
-    timeline::{Timeline, step_rate},
-    ui::View,
+    timeline::{RATES, Timeline, step_rate},
+    ui::{Action, View},
 };
 use std::{path::PathBuf, ptr::null_mut};
 use window::wide;
 use windows_sys::{
     Win32::{
         Foundation::*,
-        UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
+        UI::{
+            Controls::WM_MOUSELEAVE, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*,
+        },
     },
     core::w,
 };
@@ -27,6 +30,58 @@ struct App {
 }
 
 impl App {
+    fn choose_file(&mut self) {
+        let result = dialog::choose(self.hwnd, None);
+        // Native dialogs run a nested message pump which can consume WAKE.
+        self.poll();
+        match result {
+            Ok(Some(path)) => {
+                if let Err(e) = self.open(path) {
+                    self.view.notice = Some(e);
+                }
+            }
+            Err(e) => self.view.notice = Some(e),
+            _ => (),
+        }
+    }
+
+    fn speed_menu(&mut self) {
+        let labels = RATES.map(|s| format!("{s}×"));
+        let selected = RATES
+            .iter()
+            .position(|&s| (s - self.view.speed).abs() < 0.01)
+            .unwrap_or(3);
+        if let Some(index) = dialog::menu(self.hwnd, &labels, selected) {
+            self.send(&["set", "speed", &RATES[index].to_string()]);
+        }
+        self.poll();
+    }
+
+    fn volume(&mut self, value: f64) {
+        self.send(&["set", "volume", &value.clamp(0., 100.).round().to_string()]);
+        if self.view.muted {
+            self.send(&["set", "mute", "no"]);
+        }
+    }
+
+    fn click(&mut self, x: f32, y: f32) {
+        let layout = window::layout(self.hwnd, &self.view);
+        match layout.hit(x, y) {
+            Some(Action::Open) => self.choose_file(),
+            Some(Action::Video | Action::Play) => self.toggle(),
+            Some(Action::Back) => self.key(VK_LEFT, false),
+            Some(Action::Forward) => self.key(VK_RIGHT, false),
+            Some(Action::Rate) => self.speed_menu(),
+            Some(Action::Mute) => self.key(VK_M, false),
+            Some(Action::Volume) => self.volume(layout.volume.fraction(x) * 100.),
+            Some(Action::Seek) => {
+                let seconds = layout.track.fraction(x) * self.view.time.duration();
+                self.send(&["seek", &seconds.to_string(), "absolute+exact"]);
+            }
+            _ => (),
+        }
+    }
+
     fn open(&mut self, path: PathBuf) -> Result<(), String> {
         let path = std::path::absolute(path).map_err(|e| e.to_string())?;
         if !path.is_file() {
@@ -69,6 +124,11 @@ impl App {
     }
 
     fn key(&mut self, key: u16, repeat: bool) {
+        let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) < 0 };
+        if !repeat && ((key == VK_O && ctrl) || (!self.view.playing_file && key == VK_RETURN)) {
+            self.choose_file();
+            return;
+        }
         if !self.view.playing_file {
             return;
         }
@@ -76,6 +136,10 @@ impl App {
             VK_SPACE if !repeat => self.toggle(),
             VK_LEFT => self.send(&["seek", "-5", "relative+exact"]),
             VK_RIGHT => self.send(&["seek", "5", "relative+exact"]),
+            VK_UP => self.volume(self.view.volume + 5.),
+            VK_DOWN => self.volume(self.view.volume - 5.),
+            VK_M if !repeat => self.send(&["cycle", "mute"]),
+            VK_0 | VK_NUMPAD0 => self.send(&["set", "speed", "1"]),
             VK_OEM_PLUS | VK_ADD | VK_OEM_MINUS | VK_SUBTRACT => {
                 let rate = step_rate(self.view.speed, matches!(key, VK_OEM_PLUS | VK_ADD));
                 self.send(&["set", "speed", &rate.to_string()]);
@@ -130,6 +194,29 @@ impl App {
                 }
             }
             WM_KEYDOWN if !self.closing => self.key(msg.wParam as u16, msg.lParam & (1 << 30) != 0),
+            WM_LBUTTONDOWN | WM_MOUSEMOVE if !self.closing => {
+                let scale = window::scale(self.hwnd);
+                let x = msg.lParam as i16 as f32 / scale;
+                let y = (msg.lParam >> 16) as i16 as f32 / scale;
+                if msg.message == WM_LBUTTONDOWN {
+                    self.click(x, y);
+                } else {
+                    let hit = window::layout(self.hwnd, &self.view).hit(x, y);
+                    if hit == self.view.hover {
+                        return true;
+                    }
+                    self.view.hover = hit;
+                    unsafe {
+                        TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: self.hwnd,
+                            dwHoverTime: 0,
+                        });
+                    }
+                }
+            }
+            WM_MOUSELEAVE => self.view.hover = None,
             WM_DROPFILES if !self.closing => unsafe {
                 let drop = msg.wParam as HDROP;
                 let mut name = vec![0u16; DragQueryFileW(drop, 0, null_mut(), 0) as usize + 1];
