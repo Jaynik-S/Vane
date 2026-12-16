@@ -6,7 +6,7 @@ mod paint;
 mod window;
 use kite::{
     player::{Event, Player, WAKE},
-    timeline::{RATES, Timeline, step_rate},
+    timeline::{Edge, RATES, Timeline, step_rate},
     ui::{Action, View},
 };
 use std::{path::PathBuf, ptr::null_mut};
@@ -27,10 +27,51 @@ struct App {
     player: Option<Player>,
     view: View,
     file: Option<PathBuf>,
+    drag: Option<(Action, f32)>,
     closing: bool,
 }
 
 impl App {
+    fn mark(&mut self, edge: Edge, seconds: f64) {
+        self.view.trim = true;
+        self.view.notice = if self.view.time.mark(edge, seconds) {
+            None
+        } else {
+            Some(
+                match edge {
+                    Edge::In => "Set In before Out",
+                    Edge::Out => "Set Out after In",
+                }
+                .into(),
+            )
+        };
+    }
+
+    fn drag_to(&mut self, x: f32, finish: bool) {
+        let Some((action, offset)) = self.drag else {
+            return;
+        };
+        let layout = window::layout(self.hwnd, &self.view);
+        if action == Action::Volume {
+            self.volume(layout.volume.fraction(x) * 100.);
+        } else {
+            let target = layout.track.fraction(x - offset) * self.view.time.duration();
+            if let Action::Handle(edge) = action {
+                self.mark(edge, target);
+            }
+            self.view.time.set_position(target);
+            if finish {
+                self.send(&["seek", &target.to_string(), "absolute+exact"]);
+            }
+        }
+        if finish {
+            self.drag = None;
+            unsafe {
+                ReleaseCapture();
+            }
+        }
+    }
+
     fn choose_file(&mut self) {
         let result = dialog::choose(self.hwnd, None);
         // Native dialogs run a nested message pump which can consume WAKE.
@@ -74,10 +115,25 @@ impl App {
             Some(Action::Forward) => self.key(VK_RIGHT, false),
             Some(Action::Rate) => self.speed_menu(),
             Some(Action::Mute) => self.key(VK_M, false),
-            Some(Action::Volume) => self.volume(layout.volume.fraction(x) * 100.),
-            Some(Action::Seek) => {
-                let seconds = layout.track.fraction(x) * self.view.time.duration();
-                self.send(&["seek", &seconds.to_string(), "absolute+exact"]);
+            Some(Action::Trim) => self.view.trim = !self.view.trim,
+            Some(Action::Mark(edge)) => self.mark(edge, self.view.time.position()),
+            Some(Action::Clear) => {
+                self.view.time.clear_marks();
+                self.view.notice = None;
+            }
+            Some(action @ (Action::Seek | Action::Volume | Action::Handle(_))) => {
+                let offset = if let Action::Handle(edge) = action {
+                    let t = self.view.time;
+                    let old = if edge == Edge::In { t.start() } else { t.end() };
+                    x - (layout.track.x + layout.track.w * t.fraction(old) as f32)
+                } else {
+                    0.
+                };
+                unsafe {
+                    SetCapture(self.hwnd);
+                }
+                self.drag = Some((action, offset));
+                self.drag_to(x, false);
             }
             _ => (),
         }
@@ -140,6 +196,13 @@ impl App {
             VK_UP => self.volume(self.view.volume + 5.),
             VK_DOWN => self.volume(self.view.volume - 5.),
             VK_M if !repeat => self.send(&["cycle", "mute"]),
+            VK_T if !repeat => self.view.trim = !self.view.trim,
+            VK_I if !repeat => self.mark(Edge::In, self.view.time.position()),
+            VK_O if !repeat && !ctrl => self.mark(Edge::Out, self.view.time.position()),
+            VK_ESCAPE => self.view.trim = false,
+            VK_HOME => self.send(&["seek", "0", "absolute+exact"]),
+            VK_OEM_PERIOD => self.send(&["frame-step"]),
+            VK_OEM_COMMA => self.send(&["frame-back-step"]),
             VK_0 | VK_NUMPAD0 => self.send(&["set", "speed", "1"]),
             VK_OEM_PLUS | VK_ADD | VK_OEM_MINUS | VK_SUBTRACT => {
                 let rate = step_rate(self.view.speed, matches!(key, VK_OEM_PLUS | VK_ADD));
@@ -170,7 +233,11 @@ impl App {
                     }
                 }
                 Event::CommandError(e) => v.notice = Some(e),
-                Event::Position(t) => v.time.set_position(t),
+                Event::Position(t) => {
+                    if !matches!(self.drag, Some((Action::Seek | Action::Handle(_), _))) {
+                        v.time.set_position(t);
+                    }
+                }
                 Event::Duration(d) => v.time.set_duration(d),
                 Event::Speed(s) => v.speed = s,
                 Event::Paused(p) => v.paused = p,
@@ -195,12 +262,14 @@ impl App {
                 }
             }
             WM_KEYDOWN if !self.closing => self.key(msg.wParam as u16, msg.lParam & (1 << 30) != 0),
-            WM_LBUTTONDOWN | WM_MOUSEMOVE if !self.closing => {
+            WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE if !self.closing => {
                 let scale = window::scale(self.hwnd);
                 let x = msg.lParam as i16 as f32 / scale;
                 let y = (msg.lParam >> 16) as i16 as f32 / scale;
                 if msg.message == WM_LBUTTONDOWN {
                     self.click(x, y);
+                } else if self.drag.is_some() {
+                    self.drag_to(x, msg.message == WM_LBUTTONUP || msg.wParam & 1 == 0);
                 } else {
                     let hit = window::layout(self.hwnd, &self.view).hit(x, y);
                     if hit == self.view.hover {
@@ -263,6 +332,7 @@ fn main() {
             player: None,
             view: View::default(),
             file: None,
+            drag: None,
             closing: false,
         }
         .run(),
