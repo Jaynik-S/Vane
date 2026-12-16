@@ -44,9 +44,10 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo test --locked --test clips -- --ignored --nocapture
+.\scripts\Test-Player.ps1 -Player .\dist\Kite-aarch64\kite.exe
 ```
 
-The last check generates and decodes MP4, MKV, and MOV fixtures using FFmpeg and ffprobe. Set the optional KITE_MPV_LOG environment variable to a new log file path for decoding diagnostics. Logs may include media paths.
+The clip test generates and decodes MP4, MKV, and MOV fixtures using FFmpeg and ffprobe. The PowerShell check opens the actual player for playback, resizing, and keyboard tests. Substitute the x86_64 folder for an x64 build. Set the optional KITE_MPV_LOG environment variable to a new log file path for decoding diagnostics. Logs may include media paths.
 
 ## Components
 

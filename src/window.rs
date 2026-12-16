@@ -174,6 +174,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                 );
             }
             WM_SIZE if w != SIZE_MINIMIZED as usize => resize(hwnd),
+            WM_EXITSIZEMOVE | WM_EXITMENULOOP => {
+                // These modal loops dispatch WAKE directly to this procedure,
+                // bypassing App::message. A pending mpv queue won't wake us
+                // again until drained, including when quit is requested.
+                PostMessageW(hwnd, kite::player::WAKE, 0, 0);
+                return DefWindowProcW(hwnd, msg, w, l);
+            }
             WM_ERASEBKGND => return 1,
             WM_SETCURSOR if l as u16 == HTCLIENT as u16 => {
                 VIEW.with_borrow(cursor);

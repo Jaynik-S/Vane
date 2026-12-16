@@ -40,6 +40,15 @@ try {
                 $window = $child.MainWindowHandle
             } until ($window -ne [IntPtr]::Zero -and (Test-Path -LiteralPath $log) -and
                 (Select-String -LiteralPath $log -SimpleMatch 'playback restart complete' -Quiet))
+            if ($ext -eq 'mkv') {
+                # Exercise the Win32 sizing loop while mpv posts time updates.
+                [void][KiteTest]::PostMessageW($window, 0x112, 0xF000, 0)
+                Start-Sleep -Milliseconds 150
+                Send-PlayerKey 39
+                Start-Sleep -Milliseconds 650
+                Send-PlayerKey 27
+                Start-Sleep -Milliseconds 200
+            }
             Send-PlayerKey 32 # Space
             Start-Sleep -Milliseconds 200
             Send-PlayerKey 39 # Right
