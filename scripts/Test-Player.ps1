@@ -28,7 +28,7 @@ try {
         $video = Join-Path $dir "test clip.$ext"
         $log = Join-Path $dir "$ext.log"
         $env:KITE_MPV_LOG = $log
-        & $ffmpeg -v error -nostdin -n -f lavfi -i 'testsrc2=s=640x360:r=30' -t 20 -c:v libx264 -preset ultrafast $video
+        & $ffmpeg -v error -nostdin -n -f lavfi -i 'testsrc2=s=640x360:r=30' -f lavfi -i 'anullsrc=r=48000:cl=stereo' -t 25 -c:v libx264 -preset ultrafast -g 30 -c:a aac $video
         if ($LASTEXITCODE) { throw 'Cannot create test video' }
         $child = Start-Process -FilePath $exe -ArgumentList ('"' + $video + '"') -PassThru
         try {
@@ -58,6 +58,17 @@ try {
             # Post a burst faster than asynchronous rate notifications arrive.
             foreach ($step in 1..7) { Send-PlayerKey 187 }
             Start-Sleep -Milliseconds 350
+            # A successful rate command alone doesn't prove playback advances.
+            # Resume at 4x, pause again, then use a relative seek to have mpv
+            # log the resulting media position while the player stays paused.
+            $elapsed = [Diagnostics.Stopwatch]::StartNew()
+            Send-PlayerKey 32
+            Start-Sleep -Milliseconds 4000
+            Send-PlayerKey 32
+            $elapsed.Stop()
+            Start-Sleep -Milliseconds 200
+            Send-PlayerKey 39
+            Start-Sleep -Milliseconds 400
         } finally {
             if (!$child.HasExited) {
                 [void]$child.CloseMainWindow()
@@ -69,7 +80,13 @@ try {
         foreach ($pattern in 'VO: \[gpu\]', 'target="5\.000000"', 'target="-5\.000000"', 'video=playing \(paused\)', 'speed=4 -> 1') {
             if ($trace -notmatch $pattern) { throw "Missing $pattern in $log" }
         }
-        Write-Output "$ext passed playback, pause, seeking, 4x, and clean shutdown."
+        $positions = [regex]::Matches($trace, 'playback restart complete @ ([\d.]+),.*video=playing \(paused\)') |
+            ForEach-Object { [double]::Parse($_.Groups[1].Value, [cultureinfo]::InvariantCulture) }
+        if ($positions.Count -lt 3) { throw "Missing paused seek positions in $log" }
+        if ([math]::Abs($positions[-3] - $positions[-2] - 5) -gt 0.1) { throw "Wrong rewind distance in $log" }
+        $rate = ($positions[-1] - 5 - $positions[-2]) / $elapsed.Elapsed.TotalSeconds
+        if ([math]::Abs($rate - 4) -gt 0.4) { throw "Unexpected playback rate $rate in $log" }
+        Write-Output "$ext passed playback, pause, seeking, 4x (measured $([math]::Round($rate,2))x), and clean shutdown."
         Remove-Item -LiteralPath $video, $log
     }
     Remove-Item -LiteralPath $dir
