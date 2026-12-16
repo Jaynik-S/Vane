@@ -1,0 +1,87 @@
+use kite::{
+    export::{self, Mode},
+    timeline::{Edge, Timeline},
+};
+use std::{fs, path::Path, process::Command};
+
+fn probe(path: &Path, entry: &str) -> String {
+    let result = Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", entry, "-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    String::from_utf8(result.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+#[ignore = "requires FFmpeg with libx264 and ffprobe on PATH"]
+fn export_real_clips() {
+    let dir = std::env::temp_dir().join(format!("kite clips {}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let mut t = Timeline::default();
+    t.set_duration(5.0);
+    t.mark(Edge::Out, 3.5);
+    for ext in ["mp4", "mkv", "mov"] {
+        let input = dir.join(format!("vidéo 1.{ext}"));
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args([
+            "-v",
+            "error",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x180:r=30",
+        ]);
+        if ext != "mov" {
+            cmd.args(["-f", "lavfi", "-i", "anullsrc", "-c:a", "aac"]);
+        }
+        assert!(
+            cmd.args(["-t", "5", "-c:v", "libx264", "-g", "30", "-bf", "0"])
+                .arg(&input)
+                .status()
+                .unwrap()
+                .success()
+        );
+        // The second keyframe is 1s into the video stream. MKV can start
+        // earlier due to AAC priming, so use the actual container origin.
+        let origin: f64 = probe(&input, "format=start_time").parse().unwrap();
+        let video: f64 = probe(&input, "stream=start_time")
+            .lines()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        t.mark(Edge::In, 1.0 + video - origin);
+        for mode in [Mode::Fast, Mode::Precise] {
+            if mode == Mode::Precise {
+                t.mark(Edge::In, 1.3);
+            }
+            let dest = dir.join(format!("out.{}", mode.extension(&input)));
+            export::run(&input, t, mode, &dest).unwrap();
+            let duration: f64 = probe(&dest, "format=duration").parse().unwrap();
+            let codecs = probe(&dest, "stream=codec_name");
+            println!(
+                "{ext} {mode:?} {duration:.3}s {}",
+                codecs.replace('\n', " ")
+            );
+            assert!(codecs.contains("h264"));
+            assert_eq!(codecs.contains("aac"), ext != "mov");
+            assert!((duration - (t.end() - t.start())).abs() < 0.075);
+            assert!(
+                Command::new("ffmpeg")
+                    .args(["-v", "error", "-xerror", "-i"])
+                    .arg(&dest)
+                    .args(["-f", "null", "-"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            assert!(export::run(&input, t, mode, &dest).is_err());
+            fs::remove_file(dest).unwrap();
+        }
+        fs::remove_file(input).unwrap();
+    }
+    fs::remove_dir(dir).unwrap();
+}
