@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod canvas;
 mod dialog;
 mod paint;
 mod window;
@@ -254,6 +255,7 @@ impl App {
 }
 
 fn main() {
+    let _graphics = canvas::Graphics::start().expect("Windows GDI+ initialization failed");
     match window::create() {
         Ok((hwnd, video)) => App {
             hwnd,
