@@ -155,8 +155,12 @@ impl Player {
             ("input-vo-keyboard", "no"),
             ("cursor-autohide", "no"),
             ("keep-open", "yes"),
-            ("vo", "gpu-next"),
+            ("vo", "gpu"),
             ("gpu-api", "d3d11"),
+            ("swapchain-depth", "1"),
+            ("hwdec-extra-frames", "3"),
+            ("scale", "bilinear"),
+            ("dscale", "bilinear"),
             ("hwdec", "auto"),
             ("vd-lavc-threads", "4"),
             ("cache", "no"),
@@ -167,6 +171,10 @@ impl Player {
             let v = CString::new(value).unwrap();
             api.check(unsafe { (api.option)(handle, k.as_ptr(), v.as_ptr()) })
                 .map_err(|e| format!("{key}: {e}"))?;
+        }
+        if let Ok(log) = std::env::var("KITE_MPV_LOG") {
+            let file = CString::new(log).map_err(|e| e.to_string())?;
+            api.check(unsafe { (api.option)(handle, c"log-file".as_ptr(), file.as_ptr()) })?;
         }
         unsafe {
             api.check((api.initialize)(handle))?;
