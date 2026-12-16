@@ -14,6 +14,31 @@ fn probe(path: &Path, entry: &str) -> String {
     String::from_utf8(result.stdout).unwrap().trim().to_owned()
 }
 
+fn video_packets(path: &Path) -> Vec<String> {
+    let result = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "packet=data_hash",
+            "-show_data_hash",
+            "sha256",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    String::from_utf8(result.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
 #[test]
 #[ignore = "requires FFmpeg with libx264 and ffprobe on PATH"]
 fn export_real_clips() {
@@ -69,6 +94,15 @@ fn export_real_clips() {
             assert!(codecs.contains("h264"));
             assert_eq!(codecs.contains("aac"), ext != "mov");
             assert!((duration - (t.end() - t.start())).abs() < 0.075);
+            if mode == Mode::Fast {
+                // With no B-frames the keyframe at 1s is packet 30. Verify the
+                // compressed data itself, since a re-encode can also be H.264.
+                let source = video_packets(&input);
+                let clip = video_packets(&dest);
+                assert!((74..=75).contains(&clip.len()));
+                assert!(clip.iter().all(|p| p.starts_with("SHA256:")));
+                assert_eq!(clip, source[30..30 + clip.len()]);
+            }
             assert!(
                 Command::new("ffmpeg")
                     .args(["-v", "error", "-xerror", "-i"])
