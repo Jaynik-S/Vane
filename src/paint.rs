@@ -1,7 +1,7 @@
 //! Sundial S1 styling on the L1 Inline single-row layout.
 use crate::canvas::Canvas;
 use kite::{
-    timeline::{Edge, clock},
+    timeline::{Edge, clock, format_speed},
     ui::{Action::*, Layout, Rect, View},
 };
 use windows_sys::Win32::Foundation::HWND;
@@ -74,6 +74,19 @@ fn folder(c: &Canvas, x: f32, y: f32, color: u32) {
     );
 }
 
+fn sliders_icon(c: &Canvas, x: f32, y: f32, color: u32) {
+    // Minimalist two-rail Sundial sliders glyph matching scissors/export stroke weight.
+    let w = 1.65;
+    // Top rail with left-of-center ring.
+    c.line([(x - 8.2, y - 4.2), (x - 4.6, y - 4.2)], w, color);
+    c.circle_stroke(x - 2.3, y - 4.2, 2.3, w, color);
+    c.line([(x + 0.1, y - 4.2), (x + 8.2, y - 4.2)], w, color);
+    // Bottom rail with right-of-center ring.
+    c.line([(x - 8.2, y + 4.2), (x - 0.1, y + 4.2)], w, color);
+    c.circle_stroke(x + 2.3, y + 4.2, 2.3, w, color);
+    c.line([(x + 4.6, y + 4.2), (x + 8.2, y + 4.2)], w, color);
+}
+
 fn welcome(c: &mut Canvas, v: &View, p: &Layout) {
     c.gradient_rect(
         Rect {
@@ -134,6 +147,14 @@ fn welcome(c: &mut Canvas, v: &View, p: &Layout) {
         400,
         MUTED,
     );
+    if let Some(&(_, sr)) = p.buttons.iter().find(|&&(a, _)| a == Settings) {
+        let (sx, sy) = sr.center();
+        let hot = v.hover == Some(Settings);
+        if hot {
+            c.radial_glow(sx, sy, 20., 20., HOVER_GLOW);
+        }
+        sliders_icon(c, sx, sy, if hot { BRASS } else { MUTED });
+    }
 }
 
 fn draw_brass_stop(c: &Canvas, x: f32, y: f32, edge: Edge, hot: bool) {
@@ -293,7 +314,7 @@ fn transport(c: &mut Canvas, v: &View, p: &Layout) {
                 }
                 c.text(
                     rect,
-                    format!("{}×", v.speed),
+                    format_speed(v.speed),
                     15.5,
                     600,
                     if hot { BRASS } else { FG },
@@ -348,6 +369,12 @@ fn transport(c: &mut Canvas, v: &View, p: &Layout) {
                     1.75,
                     col,
                 );
+            }
+            Settings => {
+                if hot {
+                    c.radial_glow(x, y, 20., 20., HOVER_GLOW);
+                }
+                sliders_icon(c, x, y, if hot { BRASS } else { FG_SOFT });
             }
             _ => (),
         }

@@ -136,7 +136,7 @@ extern "C" fn wakeup(hwnd: Handle) {
 impl Player {
     /// # Safety
     /// Both windows must belong to this process and outlive playback.
-    pub unsafe fn new(window: HWND, video: HWND) -> Result<Self, String> {
+    pub unsafe fn new(window: HWND, video: HWND, hwdec: bool) -> Result<Self, String> {
         static API: OnceLock<Result<Api, String>> = OnceLock::new();
         let api = API.get_or_init(Api::load).as_ref().map_err(Clone::clone)?;
         let handle = unsafe { (api.create)() };
@@ -161,7 +161,7 @@ impl Player {
             ("hwdec-extra-frames", "3"),
             ("scale", "bilinear"),
             ("dscale", "bilinear"),
-            ("hwdec", "auto"),
+            ("hwdec", if hwdec { "auto" } else { "no" }),
             ("vd-lavc-threads", "4"),
             ("cache", "no"),
             ("demuxer-readahead-secs", "0.25"),

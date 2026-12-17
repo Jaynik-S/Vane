@@ -3,7 +3,7 @@ use kite::ui::Rect;
 use std::{
     ffi::OsString,
     os::windows::ffi::OsStringExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     ptr::{null, null_mut},
     sync::OnceLock,
 };
@@ -15,6 +15,7 @@ use windows_sys::{
         UI::{
             Controls::{Dialogs::*, WM_MOUSELEAVE},
             Input::KeyboardAndMouse::*,
+            Shell::*,
             WindowsAndMessaging::*,
         },
     },
@@ -39,7 +40,11 @@ const TEXT_SELECTED: u32 = 0xffffd29a;
 const TEXT_HOT: u32 = 0xfffff7e8;
 const TEXT_IDLE: u32 = 0xffe4d5c3;
 
-pub fn choose(hwnd: HWND, save: Option<(&str, &str)>) -> Result<Option<PathBuf>, String> {
+pub fn choose(
+    hwnd: HWND,
+    save: Option<(&str, &str)>,
+    initial_dir: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
     let mut buffer = vec![0u16; 32768];
     let (filter, extension, flags) = if let Some((name, ext)) = save {
         let name = window::wide(name);
@@ -61,6 +66,9 @@ pub fn choose(hwnd: HWND, save: Option<(&str, &str)>) -> Result<Option<PathBuf>,
             OFN_FILEMUSTEXIST,
         )
     };
+    let dir_wide = initial_dir
+        .filter(|p| p.is_dir())
+        .map(|p| window::wide(&p.to_string_lossy()));
     let mut info = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: hwnd,
@@ -68,6 +76,7 @@ pub fn choose(hwnd: HWND, save: Option<(&str, &str)>) -> Result<Option<PathBuf>,
         nFilterIndex: 1,
         lpstrFile: buffer.as_mut_ptr(),
         nMaxFile: buffer.len() as u32,
+        lpstrInitialDir: dir_wide.as_ref().map_or(null(), |d| d.as_ptr()),
         lpstrDefExt: extension.as_ptr(),
         Flags: flags | OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY,
         ..Default::default()
@@ -89,6 +98,35 @@ pub fn choose(hwnd: HWND, save: Option<(&str, &str)>) -> Result<Option<PathBuf>,
     }
     let n = buffer.iter().position(|&u| u == 0).unwrap_or(buffer.len());
     Ok(Some(OsString::from_wide(&buffer[..n]).into()))
+}
+
+pub fn choose_folder(hwnd: HWND, title: &str) -> Option<PathBuf> {
+    let title_w = window::wide(title);
+    let mut display = vec![0u16; MAX_PATH as usize];
+    let info = BROWSEINFOW {
+        hwndOwner: hwnd,
+        pszDisplayName: display.as_mut_ptr(),
+        lpszTitle: title_w.as_ptr(),
+        ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
+        ..Default::default()
+    };
+    unsafe {
+        let pidl = SHBrowseForFolderW(&info);
+        if pidl.is_null() {
+            return None;
+        }
+        let mut path_buf = vec![0u16; 32768];
+        let ok = SHGetPathFromIDListW(pidl, path_buf.as_mut_ptr()) != 0;
+        ILFree(pidl);
+        if !ok {
+            return None;
+        }
+        let n = path_buf
+            .iter()
+            .position(|&u| u == 0)
+            .unwrap_or(path_buf.len());
+        Some(OsString::from_wide(&path_buf[..n]).into())
+    }
 }
 
 struct PopupState<'a> {

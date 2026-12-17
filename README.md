@@ -8,15 +8,18 @@ A native Windows video player and single-clip trimmer. Open **kite.exe** with **
 | --- | --- |
 | Open a video | Ctrl+O, drag and drop, or Enter on the welcome screen |
 | Play or pause | Space or click the video |
-| Go back or forward 5 seconds | Left or Right |
+| Go back or forward (configurable, default 5 seconds) | Left or Right |
 | Seek | Click or drag the timeline, Home to restart |
 | Step one frame back or forward | Comma or period |
-| Change speed from 0.25× to 4× | Minus or plus, 0 to reset, or the speed menu |
+| Change speed from 0.25× to 4× | Minus or plus, 0 to reset, or the speed dropdown |
+| Quick speed toggle (configurable, default 2.5× ↔ 1×) | G |
+| Adjust speed by configurable step (default 0.1×) | S (slower) or D (faster) |
 | Volume and mute | Up or Down, M |
 | Fullscreen | F, F11, or double-click the video. Escape to return |
 | Show or hide trimming | T or the scissors icon |
 | Mark start and end | I and O, right-click Trim, or drag the curved brass handles |
 | Export clip | E or the export icon (right-click for Fast copy / Precise) |
+| Settings | Ctrl+Comma or the sliders icon |
 
 ## Trim a clip
 

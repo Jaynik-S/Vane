@@ -89,6 +89,13 @@ pub fn step_rate(current: f64, up: bool) -> f64 {
     }
 }
 
+pub fn format_speed(rate: f64) -> String {
+    let rounded = (rate * 100.0).round() / 100.0;
+    let formatted = format!("{rounded:.2}");
+    let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
+    format!("{trimmed}×")
+}
+
 pub fn clock(seconds: f64, precise: bool) -> String {
     let ms = (seconds * 1000.0).round() as u64;
     let s = ms / 1000;
@@ -148,5 +155,14 @@ mod tests {
         assert_eq!(clock(62.125, true), "01:02.125");
         assert_eq!(clock(3599.9999, true), "1:00:00.000");
         assert_eq!(clock(7200.2, false), "2:00:00");
+    }
+
+    #[test]
+    fn speed_formatting_strips_trailing_zeros() {
+        assert_eq!(format_speed(1.0), "1×");
+        assert_eq!(format_speed(1.0 + 0.1 + 0.1 + 0.1), "1.3×");
+        assert_eq!(format_speed(1.25), "1.25×");
+        assert_eq!(format_speed(2.5), "2.5×");
+        assert_eq!(format_speed(4.0), "4×");
     }
 }

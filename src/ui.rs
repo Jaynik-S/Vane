@@ -15,6 +15,7 @@ pub enum Action {
     Trim,
     Handle(Edge),
     Export,
+    Settings,
     Seek,
     Video,
 }
@@ -114,7 +115,7 @@ impl Layout {
         } else {
             (98., 56., 146.)
         };
-        let track_right = (w - 196.).max(track_left + 1.);
+        let track_right = (w - 230.).max(track_left + 1.);
         let clock = Rect::centered(clock_x, row, clock_w, 28.);
         let track = Rect::centered(
             (track_left + track_right) / 2.,
@@ -122,15 +123,17 @@ impl Layout {
             track_right - track_left,
             30.,
         );
-        let mut buttons = Vec::with_capacity(8);
+        let mut buttons = Vec::with_capacity(9);
         if !view.playing_file {
             buttons.push((Open, Rect::centered(w / 2., height / 2. + 46., 176., 44.)));
+            buttons.push((Settings, Rect::centered(w - 38., height - 38., 38., 38.)));
         } else if !view.hidden {
             for (action, x, size) in [
                 (Play, 41., 38.),
-                (Rate, w - 145., 54.),
-                (Trim, w - 90., 38.),
-                (Export, w - 40., 38.),
+                (Rate, w - 180., 54.),
+                (Trim, w - 128., 38.),
+                (Export, w - 82., 38.),
+                (Settings, w - 36., 38.),
             ] {
                 buttons.push((action, Rect::centered(x, row, size, 38.)));
             }

@@ -3,10 +3,12 @@
 mod canvas;
 mod dialog;
 mod paint;
+mod settings_panel;
 mod window;
 use kite::{
     export::{self, Mode},
     player::{Event, Player, WAKE},
+    settings::Settings,
     timeline::{Edge, RATES, Timeline, step_rate},
     ui::{Action, View},
 };
@@ -27,6 +29,7 @@ struct App {
     hwnd: HWND,
     video: HWND,
     player: Option<Player>,
+    settings: Settings,
     requested_speed: f64,
     view: View,
     file: Option<PathBuf>,
@@ -78,6 +81,41 @@ impl App {
         window::cursor(&self.view);
     }
 
+    fn apply_settings(&mut self, next: Settings) {
+        if next.hwdec != self.settings.hwdec {
+            self.send(&["set", "hwdec", if next.hwdec { "auto" } else { "no" }]);
+        }
+        self.view.mode = next.export_mode;
+        self.settings = next;
+        if let Err(e) = self.settings.save() {
+            self.view.notice = Some(format!("Could not save settings. {e}"));
+        }
+        window::refresh(self.hwnd, &self.view);
+    }
+
+    fn open_settings(&mut self) {
+        let anchor = window::layout(self.hwnd, &self.view)
+            .buttons
+            .iter()
+            .find_map(|&(action, rect)| (action == Action::Settings).then_some(rect));
+        let hwnd = self.hwnd;
+        let current = self.settings.clone();
+        settings_panel::show(hwnd, current, anchor, &mut |updated| {
+            self.apply_settings(updated.clone());
+        });
+        if self.view.fullscreen {
+            self.show_controls();
+        }
+        self.sync_hover();
+        self.poll();
+    }
+
+    fn set_export_mode(&mut self, mode: Mode) {
+        let mut next = self.settings.clone();
+        next.export_mode = mode;
+        self.apply_settings(next);
+    }
+
     fn export_menu(&mut self) {
         let labels = [
             "Export clip…   (E)".into(),
@@ -92,8 +130,8 @@ impl App {
         if let Some(index) = dialog::menu(self.hwnd, &labels, current, None) {
             match index {
                 0 => self.export(),
-                1 => self.view.mode = Mode::Fast,
-                2 => self.view.mode = Mode::Precise,
+                1 => self.set_export_mode(Mode::Fast),
+                2 => self.set_export_mode(Mode::Precise),
                 _ => (),
             }
         }
@@ -150,6 +188,7 @@ impl App {
                 "Export mode: Precise   ·   Switch to Fast copy"
             }
             .into(),
+            "Settings…   (Ctrl+,)".into(),
         ];
         if let Some(index) = dialog::menu(self.hwnd, &labels, usize::MAX, None) {
             match index {
@@ -157,12 +196,14 @@ impl App {
                 1 => self.fullscreen(),
                 2 => self.key(VK_M, false),
                 3 => {
-                    self.view.mode = if self.view.mode == Mode::Fast {
+                    let next = if self.view.mode == Mode::Fast {
                         Mode::Precise
                     } else {
                         Mode::Fast
                     };
+                    self.set_export_mode(next);
                 }
+                4 => self.open_settings(),
                 _ => (),
             }
         }
@@ -195,7 +236,11 @@ impl App {
         let stem = input.file_stem().unwrap_or_default().to_string_lossy();
         let ext = mode.extension(&input);
         let name = format!("{stem} - clip.{ext}");
-        let result = dialog::choose(self.hwnd, Some((&name, &ext)));
+        let result = dialog::choose(
+            self.hwnd,
+            Some((&name, &ext)),
+            self.settings.export_dir.as_deref(),
+        );
         self.poll();
         let dest = match result {
             Ok(Some(dest)) => dest,
@@ -309,7 +354,7 @@ impl App {
     }
 
     fn choose_file(&mut self) {
-        let result = dialog::choose(self.hwnd, None);
+        let result = dialog::choose(self.hwnd, None, None);
         // Native dialogs run a nested message pump which can consume WAKE.
         self.poll();
         match result {
@@ -335,7 +380,7 @@ impl App {
         let selected = RATES
             .iter()
             .position(|&s| (s - self.view.speed).abs() < 0.01)
-            .unwrap_or(3);
+            .unwrap_or(usize::MAX);
         let anchor = window::layout(self.hwnd, &self.view)
             .buttons
             .iter()
@@ -357,6 +402,7 @@ impl App {
             Some(Action::Video | Action::Play) => self.toggle(),
             Some(Action::Rate) => self.speed_menu(),
             Some(Action::Export) => self.export(),
+            Some(Action::Settings) => self.open_settings(),
             Some(Action::Trim) => self.view.trim = !self.view.trim,
             Some(action @ (Action::Seek | Action::Handle(_))) => {
                 let offset = if let Action::Handle(edge) = action {
@@ -383,7 +429,7 @@ impl App {
             return Err("Choose a local video file.".into());
         }
         if self.player.is_none() {
-            self.player = Some(unsafe { Player::new(self.hwnd, self.video)? });
+            self.player = Some(unsafe { Player::new(self.hwnd, self.video, self.settings.hwdec)? });
         }
         let player = self.player.as_ref().unwrap();
         player.send(&["loadfile", &path.to_string_lossy(), "replace"])?;
@@ -421,6 +467,10 @@ impl App {
 
     fn key(&mut self, key: u16, repeat: bool) {
         let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) < 0 };
+        if !repeat && key == VK_OEM_COMMA && ctrl {
+            self.open_settings();
+            return;
+        }
         if !repeat && ((key == VK_O && ctrl) || (!self.view.playing_file && key == VK_RETURN)) {
             self.choose_file();
             return;
@@ -430,13 +480,36 @@ impl App {
         }
         match key {
             VK_SPACE if !repeat => self.toggle(),
-            VK_LEFT => self.send(&["seek", "-5", "relative+exact"]),
-            VK_RIGHT => self.send(&["seek", "5", "relative+exact"]),
+            VK_LEFT => {
+                let step = (-self.settings.seek_step).to_string();
+                self.send(&["seek", &step, "relative+exact"]);
+            }
+            VK_RIGHT => {
+                let step = self.settings.seek_step.to_string();
+                self.send(&["seek", &step, "relative+exact"]);
+            }
             VK_UP | VK_DOWN => {
-                self.send(&["add", "volume", if key == VK_UP { "5" } else { "-5" }]);
+                let delta = if key == VK_UP {
+                    self.settings.volume_step
+                } else {
+                    -self.settings.volume_step
+                };
+                self.send(&["add", "volume", &delta.to_string()]);
                 if self.view.muted {
                     self.send(&["set", "mute", "no"]);
                 }
+            }
+            VK_G if !repeat => {
+                let rate = self.settings.toggle_quick_speed(self.requested_speed);
+                self.speed(rate);
+            }
+            VK_S => {
+                let rate = self.settings.adjust_speed(self.requested_speed, false);
+                self.speed(rate);
+            }
+            VK_D => {
+                let rate = self.settings.adjust_speed(self.requested_speed, true);
+                self.speed(rate);
             }
             VK_M if !repeat => self.send(&["cycle", "mute"]),
             VK_F | VK_F11 if !repeat => self.fullscreen(),
@@ -448,7 +521,7 @@ impl App {
             VK_ESCAPE => self.view.trim = false,
             VK_HOME => self.send(&["seek", "0", "absolute+exact"]),
             VK_OEM_PERIOD => self.send(&["frame-step"]),
-            VK_OEM_COMMA => self.send(&["frame-back-step"]),
+            VK_OEM_COMMA if !ctrl => self.send(&["frame-back-step"]),
             VK_0 | VK_NUMPAD0 => self.speed(1.),
             VK_OEM_PLUS | VK_ADD | VK_OEM_MINUS | VK_SUBTRACT => {
                 let rate = step_rate(self.requested_speed, matches!(key, VK_OEM_PLUS | VK_ADD));
@@ -623,13 +696,19 @@ impl App {
 
 fn main() {
     let _graphics = canvas::Graphics::start().expect("Windows GDI+ initialization failed");
+    let settings = Settings::load();
+    let view = View {
+        mode: settings.export_mode,
+        ..Default::default()
+    };
     match window::create() {
         Ok((hwnd, video)) => App {
             hwnd,
             video,
             player: None,
+            settings,
             requested_speed: 1.0,
-            view: View::default(),
+            view,
             file: None,
             drag: None,
             export_result: None,
