@@ -1,25 +1,47 @@
+//! Sundial S1 styling on the L1 Inline single-row layout.
 use crate::canvas::Canvas;
 use kite::{
-    export::Mode as ExportMode,
     timeline::{Edge, clock},
     ui::{Action::*, Layout, Rect, View},
 };
 use windows_sys::Win32::Foundation::HWND;
 
-const BG: u32 = 0xff14171d;
-const INK: u32 = 0xff0d2222;
-const WHITE: u32 = 0xfff3f6fa;
-const MUTED: u32 = 0xffa3adbc;
-const FAINT: u32 = 0xff434b58;
-const MINT: u32 = 0xff60e8ca;
-const LIGHT: u32 = 0xff99f5de;
-const PANEL: u32 = 0xff232831;
-const HOT: u32 = 0xff303741;
+// Sundial palette (matched to Codex round-02 S1 Sundial).
+const BG_FALLBACK: u32 = 0xff19100c;
+const INK: u32 = 0xff22130b;
+const FG: u32 = 0xfffff7e8;
+const FG_SOFT: u32 = 0xd8fff2dc;
+const EXPORT_FG: u32 = 0xfffff9ee;
+const MUTED: u32 = 0xffb39e8a;
+const EXPORTING: u32 = 0xff9a8572;
+const BRASS: u32 = 0xffffd29a;
+const BRASS_HOT: u32 = 0xffffebb8;
+const PLAYHEAD_RIM: u32 = 0xff744127;
+const GLINT: u32 = 0xffffffff;
+const TRACK_IDLE: u32 = 0x68fff4d9;
+const AMBER_GLOW_RGB: u32 = 0x00ff9d47;
+const PLAYHEAD_GLOW: u32 = 0xb8ffdd9b;
+const PLAYHEAD_GLOW_HOT: u32 = 0xdcffdd9b;
+const HOVER_GLOW: u32 = 0x3cffdd9b;
+const TRIM_ACTIVE_GLOW: u32 = 0x36ff9d47;
+
+const SILK_BAR: [(f32, u32); 3] = [(0.0, 0xff24170f), (0.5, 0xff230f16), (1.0, 0xff391c0f)];
+const SILK_WELCOME: [(f32, u32); 3] = [(0.0, 0xff160e0a), (0.5, 0xff180b10), (1.0, 0xff23120a)];
+const DUSK_SEAM: [(f32, u32); 3] = [(0.0, 0xd80b0706), (0.45, 0x58120b09), (1.0, 0x00120b09)];
+const GOLD_LEAF: [(f32, u32); 5] = [
+    (0.0, 0xffffae7d),
+    (0.25, 0xffffe297),
+    (0.5, 0xfffffbdc),
+    (0.75, 0xffefd29c),
+    (1.0, 0xffffac88),
+];
+const CTA_GOLD: [(f32, u32); 3] = [(0.0, 0xfff0b878), (0.5, 0xffffdca0), (1.0, 0xffebb070)];
+const CTA_GOLD_HOT: [(f32, u32); 3] = [(0.0, 0xffffcb8d), (0.5, 0xffffecc0), (1.0, 0xffffc484)];
 
 pub fn draw(hwnd: HWND, v: &View, p: &Layout, s: f32) {
-    Canvas::paint(hwnd, p.width, p.height, p.top, s, BG, |c, dirty_height| {
+    Canvas::paint(hwnd, p.width, p.height, p.top, s, BG_FALLBACK, |c| {
         if v.playing_file {
-            transport(c, v, p, dirty_height);
+            transport(c, v, p);
         } else {
             welcome(c, v, p);
         }
@@ -53,260 +75,278 @@ fn folder(c: &Canvas, x: f32, y: f32, color: u32) {
 }
 
 fn welcome(c: &mut Canvas, v: &View, p: &Layout) {
+    c.gradient_rect(
+        Rect {
+            x: 0.,
+            y: 0.,
+            w: p.width,
+            h: p.height,
+        },
+        false,
+        &SILK_WELCOME,
+    );
     let (x, y) = (p.width / 2., p.height / 2.);
-    // Folded play symbol.
-    let k = y - 56.;
-    c.polygon([(x - 27., k - 30.), (x + 32., k), (x - 8., k)], MINT);
-    c.polygon([(x - 8., k), (x + 32., k), (x - 27., k + 30.)], 0xff27b69f);
+    let k = y - 54.;
+
+    // Subtle sundial ambient warmth behind the emblem.
+    c.radial_glow(x, k, 130., 96., 0x2cff9d47);
+    c.radial_glow(x + 4., k, 52., 48., 0x38ffdd9b);
+
+    // Delicate curved brass sundial caliper arcs framing the play emblem.
+    c.arc((x, k), 44., (132., 96.), 2.2, BRASS);
+    c.arc((x, k), 44., (-48., 96.), 2.2, BRASS);
+    c.line([(x - 50., k), (x - 44., k)], 1.8, BRASS);
+    c.line([(x + 44., k), (x + 50., k)], 1.8, BRASS);
+
+    // Folded gold-leaf play symbol.
+    c.polygon([(x - 16., k - 20.), (x + 22., k), (x - 4., k)], 0xffffe297);
+    c.polygon([(x - 4., k), (x + 22., k), (x - 16., k + 20.)], 0xffd98b54);
     c.polygon(
         [
-            (x - 27., k - 30.),
-            (x - 8., k),
-            (x - 27., k + 30.),
-            (x - 20., k),
+            (x - 16., k - 20.),
+            (x - 4., k),
+            (x - 16., k + 20.),
+            (x - 12., k),
         ],
-        LIGHT,
+        0xfffffbdc,
     );
+
     let r = p.buttons[0].1;
-    c.rounded(r, 10., if v.hover == Some(Open) { LIGHT } else { MINT });
-    folder(c, x - 53., y + 34., INK);
+    let hot = v.hover == Some(Open);
+    if hot {
+        c.radial_glow(r.center().0, r.center().1, 114., 38., 0x44ff9d47);
+    }
+    c.rounded_gradient(r, 22., if hot { &CTA_GOLD_HOT } else { &CTA_GOLD });
+    folder(c, r.center().0 - 52., r.center().1, INK);
     c.text(
-        Rect::centered(x + 15., y + 34., 120., 38.),
+        Rect::centered(r.center().0 + 14., r.center().1, 120., 36.),
         "Open video",
-        16.,
+        15.5,
         600,
         INK,
     );
     c.text(
-        Rect::centered(x, y + 82., p.width - 40., 24.),
+        Rect::centered(x, y + 96., p.width - 40., 24.),
         v.notice
             .as_deref()
             .unwrap_or("Drop a file here  ·  Ctrl + O"),
-        14.,
+        13.5,
         400,
         MUTED,
     );
 }
 
-fn chevron(c: &Canvas, x: f32, y: f32) {
-    c.line(
-        [(x - 4., y - 2.), (x, y + 2.), (x + 4., y - 2.)],
-        1.6,
-        MUTED,
+fn draw_brass_stop(c: &Canvas, x: f32, y: f32, edge: Edge, hot: bool) {
+    let k = if edge == Edge::In { 1. } else { -1. };
+    let color = if hot { BRASS_HOT } else { BRASS };
+    if hot {
+        c.radial_glow(x, y, 16., 16., 0x58ffd29a);
+    }
+    // Curved brass end stop: '(' for In, ')' for Out, plus caliper tick.
+    let angles = if edge == Edge::In {
+        (115., 130.)
+    } else {
+        (-65., 130.)
+    };
+    c.arc(
+        (x + 6.5 * k, y),
+        10.,
+        angles,
+        if hot { 3.1 } else { 2.8 },
+        color,
     );
+    let (tx1, tx2) = if edge == Edge::In {
+        (x - 4.2, x - 0.8)
+    } else {
+        (x + 0.8, x + 4.2)
+    };
+    c.line([(tx1, y), (tx2, y)], 2.0, color);
 }
 
-fn transport(c: &mut Canvas, v: &View, p: &Layout, dirty_height: f32) {
+fn transport(c: &mut Canvas, v: &View, p: &Layout) {
     let w = p.width;
-    let row = p.top + 54.;
+    let bar_h = p.height - p.top;
+    let y = p.row;
     let time = v.time;
     let rail = p.track;
-    let y = rail.center().1;
-    let at = |t| rail.x + rail.w * time.fraction(t) as f32;
-    let play = at(time.position());
-    c.line([(rail.x, y), (rail.x + rail.w, y)], 4., FAINT);
-    if v.trim {
-        c.line([(at(time.start()), y), (at(time.end()), y)], 5., MINT);
-    } else {
-        c.line([(rail.x, y), (play, y)], 4., MINT);
-    }
-    c.circle(play, y, if v.hover == Some(Seek) { 7. } else { 5.5 }, WHITE);
-    for &(a, r) in &p.buttons {
-        if let Handle(_) = a {
-            let (x, y) = r.center();
-            let color = if v.hover == Some(a) { LIGHT } else { MINT };
-            c.rounded(Rect::centered(x, y, 10., 24.), 3., color);
-            c.line([(x, y - 4.), (x, y + 4.)], 1.6, INK);
-        }
-    }
-    // During normal playback only the rail moves between clock ticks.
-    if dirty_height <= 32. {
-        return;
-    }
-    c.line([(56., row - 9.), (56., row + 9.)], 1., FAINT);
-    let time_width = if time.duration() >= 3600. { 170. } else { 120. };
-    c.text(
-        Rect::centered(207. + time_width / 2., row, time_width, 28.),
-        format!(
-            "{}   /   {}",
-            clock(time.position(), false),
-            clock(time.duration(), false)
-        ),
-        14.,
-        500,
-        WHITE,
+
+    // Seamless Sundial silk background with soft dusk melt along the top edge.
+    c.gradient_rect(
+        Rect {
+            x: 0.,
+            y: p.top,
+            w,
+            h: bar_h,
+        },
+        false,
+        &SILK_BAR,
     );
-    if let Some(note) = &v.notice {
-        let left = 215. + time_width;
-        let width = w - 330. - left;
-        if width > 40. {
+    c.gradient_rect(
+        Rect {
+            x: 0.,
+            y: p.top,
+            w,
+            h: 28.,
+        },
+        true,
+        &DUSK_SEAM,
+    );
+
+    // Inline timeline scrubber.
+    let at = |t| rail.x + rail.w * time.fraction(t) as f32;
+    let play_x = at(time.position());
+    let in_x = at(time.start());
+    let out_x = at(time.end());
+
+    // Translucent ivory hairline for the full duration.
+    c.line([(rail.x, y), (rail.x + rail.w, y)], 1.8, TRACK_IDLE);
+
+    // Glowing gold-leaf span: selected [In, Out] in trim mode, or elapsed [0, pos].
+    let (span_a, span_b) = if v.trim {
+        (in_x, out_x)
+    } else {
+        (rail.x, play_x)
+    };
+    c.band_glow(span_a, span_b, y, AMBER_GLOW_RGB, 1.0);
+    c.gradient_line(span_a, span_b, y, 3.0, &GOLD_LEAF);
+
+    // Curved brass end stops when trimming.
+    if v.trim {
+        draw_brass_stop(c, in_x, y, Edge::In, v.hover == Some(Handle(Edge::In)));
+        draw_brass_stop(c, out_x, y, Edge::Out, v.hover == Some(Handle(Edge::Out)));
+    }
+
+    // Playhead dot with warm golden halo, fine bronze rim, and white glint.
+    let seek_hot = v.hover == Some(Seek);
+    c.radial_glow(
+        play_x,
+        y,
+        if seek_hot { 18. } else { 15. },
+        if seek_hot { 18. } else { 15. },
+        if seek_hot {
+            PLAYHEAD_GLOW_HOT
+        } else {
+            PLAYHEAD_GLOW
+        },
+    );
+    let r = if seek_hot { 6.6 } else { 5.8 };
+    c.circle(play_x, y, r, FG);
+    c.circle_stroke(play_x, y, r, 1.1, PLAYHEAD_RIM);
+    c.circle(play_x - 1.5, y - 1.4, 2.2, GLINT);
+
+    // Elapsed timestamp.
+    c.text(p.clock, clock(time.position(), false), 15., 600, FG);
+
+    // Subtle contextual readout in the upper breathing space (only while hovering
+    // a trim handle or showing a transient status notice).
+    if let Some(Handle(edge)) = v.hover {
+        if v.trim {
+            let (hx, t) = if edge == Edge::In {
+                (in_x, time.start())
+            } else {
+                (out_x, time.end())
+            };
+            let cx = hx.clamp(rail.x + 32., (rail.x + rail.w - 32.).max(rail.x + 32.));
             c.text(
-                Rect::centered(left + width / 2., row, width, 28.),
-                note,
-                13.,
-                400,
-                MINT,
+                Rect::centered(cx, p.top + 12., 76., 18.),
+                clock(t, true),
+                11.5,
+                600,
+                BRASS,
             );
         }
-    }
-    if v.trim {
-        c.line([(20., p.top + 85.), (w - 20., p.top + 85.)], 1., PANEL);
-        let hint = if v.mode == ExportMode::Fast {
-            "Fast copy can start at an earlier keyframe"
-        } else {
-            "Precise re-encodes to MP4"
-        };
-        let label = format!(
-            "{} selected    ·    {hint}",
-            clock(time.end() - time.start(), true)
-        );
+    } else if let Some(note) = &v.notice {
         c.text(
-            Rect::centered(w / 2., p.top + 146., w - 30., 22.),
-            label,
-            12.,
-            400,
-            MUTED,
+            Rect::centered(w / 2., p.top + 12., (w - 80.).max(60.), 18.),
+            note,
+            11.5,
+            500,
+            BRASS,
         );
     }
-    for &(a, r) in &p.buttons {
-        let (x, y) = r.center();
-        let hot = v.hover == Some(a);
-        let accent = if hot { LIGHT } else { MINT };
-        let color = if hot { WHITE } else { 0xffd4dbe4 };
-        let active = v.trim && a == Trim;
-        if active {
-            c.rounded(r, 8., 0xff1e403d);
-        } else if hot && !matches!(a, Play | Volume | Seek | Handle(_) | Export) {
-            c.rounded(r, 8., HOT);
-        } else if matches!(a, Mark(_) | Mode | Trim) {
-            c.rounded(r, 8., PANEL);
-        }
-        match a {
-            Open => folder(c, x, y, color),
+
+    // Inline controls (Play, Speed, Trim, Export) — no boxy chrome.
+    for &(action, rect) in &p.buttons {
+        let (x, y) = rect.center();
+        let hot = v.hover == Some(action);
+        match action {
             Play => {
-                c.circle(x, y, 21., accent);
+                if hot {
+                    c.radial_glow(x, y, 20., 20., HOVER_GLOW);
+                }
+                let col = if hot { GLINT } else { FG };
                 if v.paused || v.ended {
-                    c.polygon([(x - 5., y - 9.), (x + 10., y), (x - 5., y + 9.)], INK);
+                    c.polygon_soft(
+                        [(x - 5.8, y - 9.4), (x + 9.8, y), (x - 5.8, y + 9.4)],
+                        1.6,
+                        col,
+                    );
                 } else {
-                    for dx in [-4., 4.] {
-                        c.rounded(Rect::centered(x + dx, y, 4., 16.), 1.3, INK);
+                    for dx in [-4.5, 4.5] {
+                        c.rounded(Rect::centered(x + dx, y, 3.6, 17.5), 1.4, col);
                     }
                 }
-            }
-            Back | Forward => {
-                let dir = if a == Back { -1. } else { 1. };
-                c.arc((x, y + 1.), 9., (-90. - dir * 12., -dir * 305.), 1.6, color);
-                c.line(
-                    [(x, y - 12.), (x + dir * 4., y - 8.), (x, y - 5.)],
-                    1.6,
-                    color,
-                );
-                c.text(Rect::centered(x, y + 1., 14., 15.), "5", 10., 600, color);
-            }
-            Mute => {
-                c.line(
-                    [
-                        (x - 9., y - 3.),
-                        (x - 5., y - 3.),
-                        (x, y - 7.),
-                        (x, y + 7.),
-                        (x - 5., y + 3.),
-                        (x - 9., y + 3.),
-                        (x - 9., y - 3.),
-                    ],
-                    1.6,
-                    color,
-                );
-                if v.muted || v.volume < 0.5 {
-                    for i in [-3., 3.] {
-                        c.line([(x + 4., y + i), (x + 10., y - i)], 1.6, color);
-                    }
-                } else {
-                    c.arc((x, y), 5., (-38., 76.), 1.6, color);
-                    if v.volume > 45. {
-                        c.arc((x, y), 9., (-41., 82.), 1.6, color);
-                    }
-                }
-            }
-            Volume => {
-                let end = if v.muted {
-                    r.x
-                } else {
-                    r.x + r.w * v.volume as f32 / 100.
-                };
-                c.line([(r.x, y), (r.x + r.w, y)], 3., FAINT);
-                c.line([(r.x, y), (end, y)], 3., color);
-                c.circle(end, y, if hot { 5. } else { 4. }, WHITE);
             }
             Rate => {
+                if hot {
+                    c.radial_glow(x, y, 26., 18., HOVER_GLOW);
+                }
                 c.text(
-                    Rect::centered(x - 7., y, 48., 26.),
+                    rect,
                     format!("{}×", v.speed),
-                    14.,
+                    15.5,
                     600,
-                    WHITE,
+                    if hot { BRASS } else { FG },
                 );
-                chevron(c, x + 20., y + 1.);
             }
             Trim => {
-                let col = if active { MINT } else { color };
-                for d in [-1., 1.] {
-                    c.arc((x - 22., y + 5. * d), 3., (0., 360.), 1.5, col);
-                    c.line([(x - 19.5, y + 3.5 * d), (x - 9., y - 7. * d)], 1.5, col);
+                if v.trim {
+                    c.radial_glow(x, y, 18., 18., TRIM_ACTIVE_GLOW);
                 }
-                c.text(Rect::centered(x + 11., y, 50., 28.), "Trim", 14., 600, col);
-            }
-            Fullscreen => {
-                for i in [-1., 1.] {
-                    for j in [-1., 1.] {
-                        let (d, e) = if v.fullscreen { (3., 8.) } else { (8., 3.) };
-                        c.line(
-                            [
-                                (x + i * e, y + j * d),
-                                (x + i * d, y + j * d),
-                                (x + i * d, y + j * e),
-                            ],
-                            1.7,
-                            color,
-                        );
-                    }
+                if hot {
+                    c.radial_glow(x, y, 20., 20., HOVER_GLOW);
                 }
-            }
-            Mark(edge) => {
-                let (key, t) = if edge == Edge::In {
-                    ("In", time.start())
+                let col = if hot {
+                    BRASS_HOT
+                } else if v.trim {
+                    BRASS
                 } else {
-                    ("Out", time.end())
+                    FG_SOFT
                 };
-                c.text(r, format!("{key}   {}", clock(t, true)), 13., 600, WHITE);
-            }
-            Clear => c.text(r, "Reset", 13., 500, MUTED),
-            Mode => {
-                c.text(
-                    Rect::centered(x - 8., y, 88., 28.),
-                    if v.mode == ExportMode::Fast {
-                        "Fast copy"
-                    } else {
-                        "Precise"
-                    },
-                    14.,
-                    500,
-                    WHITE,
-                );
-                chevron(c, x + 39., y + 1.);
+                for k in [-1., 1.] {
+                    c.circle_stroke(x - 6.0, y + 5.6 * k, 3.25, 1.7, col);
+                    c.line([(x - 3.6, y + 3.5 * k), (x + 8.4, y - 7.7 * k)], 1.7, col);
+                }
+                if v.trim {
+                    c.circle(x, y + 16., 1.8, BRASS);
+                }
             }
             Export => {
-                c.rounded(r, 8., if v.exporting { MUTED } else { accent });
-                c.text(
-                    r,
-                    if v.exporting {
-                        "Exporting…"
-                    } else {
-                        "Export clip"
-                    },
-                    14.,
-                    600,
-                    INK,
+                if hot && !v.exporting {
+                    c.radial_glow(x, y, 20., 20., HOVER_GLOW);
+                }
+                let col = if v.exporting {
+                    EXPORTING
+                } else if hot {
+                    BRASS
+                } else {
+                    EXPORT_FG
+                };
+                c.line(
+                    [
+                        (x - 8.8, y + 2.2),
+                        (x - 8.8, y + 7.7),
+                        (x + 8.8, y + 7.7),
+                        (x + 8.8, y + 2.2),
+                    ],
+                    1.75,
+                    col,
+                );
+                c.line([(x, y + 2.2), (x, y - 9.9)], 1.75, col);
+                c.line(
+                    [(x - 5.0, y - 4.8), (x, y - 9.9), (x + 5.0, y - 4.8)],
+                    1.75,
+                    col,
                 );
             }
             _ => (),

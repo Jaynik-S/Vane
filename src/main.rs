@@ -60,18 +60,101 @@ impl App {
 
     fn export_menu(&mut self) {
         let labels = [
+            "Export clip…   (E)".into(),
             "Fast copy   ·   Keyframes".into(),
             "Precise   ·   MP4".into(),
         ];
-        let current = usize::from(self.view.mode == Mode::Precise);
+        let current = if self.view.mode == Mode::Precise {
+            2
+        } else {
+            1
+        };
         if let Some(index) = dialog::menu(self.hwnd, &labels, current) {
-            self.view.mode = if index == 0 {
-                Mode::Fast
-            } else {
-                Mode::Precise
-            };
+            match index {
+                0 => self.export(),
+                1 => self.view.mode = Mode::Fast,
+                2 => self.view.mode = Mode::Precise,
+                _ => (),
+            }
         }
         self.poll();
+    }
+
+    fn trim_menu(&mut self) {
+        let toggle = if self.view.trim {
+            "Hide trim handles   (T)"
+        } else {
+            "Show trim handles   (T)"
+        };
+        let labels = [
+            "Mark In here   (I)".into(),
+            "Mark Out here   (O)".into(),
+            "Reset trim".into(),
+            toggle.into(),
+        ];
+        if let Some(index) = dialog::menu(self.hwnd, &labels, usize::MAX) {
+            match index {
+                0 => self.mark(Edge::In, self.view.time.position()),
+                1 => self.mark(Edge::Out, self.view.time.position()),
+                2 => {
+                    self.view.time.clear_marks();
+                    self.view.notice = None;
+                }
+                3 => self.view.trim = !self.view.trim,
+                _ => (),
+            }
+        }
+        self.poll();
+    }
+
+    fn player_menu(&mut self) {
+        let labels = [
+            "Open video…   (Ctrl+O)".into(),
+            if self.view.fullscreen {
+                "Exit fullscreen   (F)"
+            } else {
+                "Fullscreen   (F)"
+            }
+            .into(),
+            if self.view.muted {
+                "Unmute   (M)"
+            } else {
+                "Mute   (M)"
+            }
+            .into(),
+            if self.view.mode == Mode::Fast {
+                "Export mode: Fast copy   ·   Switch to Precise"
+            } else {
+                "Export mode: Precise   ·   Switch to Fast copy"
+            }
+            .into(),
+        ];
+        if let Some(index) = dialog::menu(self.hwnd, &labels, usize::MAX) {
+            match index {
+                0 => self.choose_file(),
+                1 => self.fullscreen(),
+                2 => self.key(VK_M, false),
+                3 => {
+                    self.view.mode = if self.view.mode == Mode::Fast {
+                        Mode::Precise
+                    } else {
+                        Mode::Fast
+                    };
+                }
+                _ => (),
+            }
+        }
+        self.poll();
+    }
+
+    fn context_menu(&mut self, x: f32, y: f32) {
+        let layout = window::layout(self.hwnd, &self.view);
+        match layout.hit(x, y) {
+            Some(Action::Export) => self.export_menu(),
+            Some(Action::Trim | Action::Handle(_)) => self.trim_menu(),
+            Some(Action::Rate) => self.speed_menu(),
+            _ => self.player_menu(),
+        }
     }
 
     fn export(&mut self) {
@@ -181,28 +264,24 @@ impl App {
         };
     }
 
-    fn drag_to(&mut self, x: f32, finish: bool) {
+    fn drag_to(&mut self, x: f32, y: f32, finish: bool) {
         let Some((action, offset)) = self.drag else {
             return;
         };
         let layout = window::layout(self.hwnd, &self.view);
-        if action == Action::Volume {
-            self.volume(layout.volume.fraction(x) * 100.);
-        } else {
-            let target = layout.track.fraction(x - offset) * self.view.time.duration();
-            if let Action::Handle(edge) = action {
-                self.mark(edge, target);
-            }
-            self.view.time.set_position(target);
-            if finish {
-                self.send(&["seek", &target.to_string(), "absolute+exact"]);
-            }
+        let target = layout.track.fraction(x - offset) * self.view.time.duration();
+        if let Action::Handle(edge) = action {
+            self.mark(edge, target);
         }
+        self.view.time.set_position(target);
         if finish {
+            self.send(&["seek", &target.to_string(), "absolute+exact"]);
             self.drag = None;
             unsafe {
                 ReleaseCapture();
             }
+            self.view.hover = window::layout(self.hwnd, &self.view).hit(x, y);
+            window::cursor(&self.view);
         }
     }
 
@@ -240,32 +319,15 @@ impl App {
         self.poll();
     }
 
-    fn volume(&mut self, value: f64) {
-        self.send(&["set", "volume", &value.clamp(0., 100.).round().to_string()]);
-        if self.view.muted {
-            self.send(&["set", "mute", "no"]);
-        }
-    }
-
     fn click(&mut self, x: f32, y: f32) {
         let layout = window::layout(self.hwnd, &self.view);
         match layout.hit(x, y) {
             Some(Action::Open) => self.choose_file(),
             Some(Action::Video | Action::Play) => self.toggle(),
-            Some(Action::Back) => self.key(VK_LEFT, false),
-            Some(Action::Forward) => self.key(VK_RIGHT, false),
             Some(Action::Rate) => self.speed_menu(),
-            Some(Action::Fullscreen) => self.fullscreen(),
-            Some(Action::Mode) => self.export_menu(),
             Some(Action::Export) => self.export(),
-            Some(Action::Mute) => self.key(VK_M, false),
             Some(Action::Trim) => self.view.trim = !self.view.trim,
-            Some(Action::Mark(edge)) => self.mark(edge, self.view.time.position()),
-            Some(Action::Clear) => {
-                self.view.time.clear_marks();
-                self.view.notice = None;
-            }
-            Some(action @ (Action::Seek | Action::Volume | Action::Handle(_))) => {
+            Some(action @ (Action::Seek | Action::Handle(_))) => {
                 let offset = if let Action::Handle(edge) = action {
                     let t = self.view.time;
                     let old = if edge == Edge::In { t.start() } else { t.end() };
@@ -276,8 +338,9 @@ impl App {
                 unsafe {
                     SetCapture(self.hwnd);
                 }
+                self.view.hover = Some(action);
                 self.drag = Some((action, offset));
-                self.drag_to(x, false);
+                self.drag_to(x, y, false);
             }
             _ => (),
         }
@@ -348,7 +411,7 @@ impl App {
             VK_F | VK_F11 if !repeat => self.fullscreen(),
             VK_ESCAPE if self.view.fullscreen => self.fullscreen(),
             VK_T if !repeat => self.view.trim = !self.view.trim,
-            VK_E if !repeat && self.view.trim => self.export(),
+            VK_E if !repeat => self.export(),
             VK_I if !repeat => self.mark(Edge::In, self.view.time.position()),
             VK_O if !repeat && !ctrl => self.mark(Edge::Out, self.view.time.position()),
             VK_ESCAPE => self.view.trim = false,
@@ -444,6 +507,15 @@ impl App {
                     self.fullscreen();
                 }
             }
+            WM_RBUTTONUP if !self.closing && self.view.playing_file => {
+                if self.view.fullscreen {
+                    self.show_controls();
+                }
+                let scale = window::scale(self.hwnd);
+                let x = msg.lParam as i16 as f32 / scale;
+                let y = (msg.lParam >> 16) as i16 as f32 / scale;
+                self.context_menu(x, y);
+            }
             WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE if !self.closing => {
                 // Expanding the child also posts WM_MOUSEMOVE for a stationary cursor.
                 if msg.message == WM_MOUSEMOVE
@@ -463,7 +535,7 @@ impl App {
                 if msg.message == WM_LBUTTONDOWN {
                     self.click(x, y);
                 } else if self.drag.is_some() {
-                    self.drag_to(x, msg.message == WM_LBUTTONUP || msg.wParam & 1 == 0);
+                    self.drag_to(x, y, msg.message == WM_LBUTTONUP || msg.wParam & 1 == 0);
                 } else {
                     let hit = window::layout(self.hwnd, &self.view).hit(x, y);
                     if !was_hidden && hit == self.view.hover {

@@ -14,15 +14,15 @@ A native Windows video player and single-clip trimmer. Open **kite.exe** with **
 | Change speed from 0.25× to 4× | Minus or plus, 0 to reset, or the speed menu |
 | Volume and mute | Up or Down, M |
 | Fullscreen | F, F11, or double-click the video. Escape to return |
-| Show or hide trimming | T or Trim |
-| Mark start and end | I and O, the In and Out buttons, or drag the mint handles |
-| Export with trim controls open | E or Export clip |
+| Show or hide trimming | T or the scissors icon |
+| Mark start and end | I and O, right-click Trim, or drag the curved brass handles |
+| Export clip | E or the export icon (right-click for Fast copy / Precise) |
 
 ## Trim a clip
 
-1. Seek to the first frame and press **I**. Seek to the end and press **O**. The mint segment is the selected interval. Reset restores the whole video.
-2. Pick **Fast copy** for a quick lossless stream copy. The clip can include footage before the In point or extra frames at the end. Use **Precise** when the boundaries matter. It re-encodes to H.264 and AAC in MP4 and is intended for SDR material.
-3. Choose **Export clip** and a new filename. Existing files are protected. You can keep watching while it exports. Closing Kite during export waits for the job to finish.
+1. Seek to the first frame and press **I**. Seek to the end and press **O**. The gold-leaf segment is the selected interval. Right-click the scissors icon or handles for **Reset trim** to restore the whole video.
+2. Right-click the export icon (or video) to switch between **Fast copy** and **Precise**. **Fast copy** performs a quick lossless stream copy (which can include footage before the In point or extra frames at the end). Use **Precise** when the boundaries matter; it re-encodes to H.264 and AAC in MP4 and is intended for SDR material.
+3. Click the export icon (or press **E**) and choose a new filename. Existing files are protected. You can keep watching while it exports. Closing Kite during export waits for the job to finish.
 
 Exports use source time, regardless of viewing speed or mute. They include the first video stream and audio tracks when present. Subtitles, chapters, and attachments are omitted. Some codecs cannot be copied into every container.
 

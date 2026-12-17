@@ -121,14 +121,14 @@ pub fn refresh(hwnd: HWND, view: &View) {
         if v == view {
             return (false, false, false);
         }
-        let old = (v.playing_file, v.trim, v.hidden);
+        let old = (v.playing_file, v.hidden);
         let previous = v.time.position();
         v.time.set_position(view.time.position());
         let second = |t: f64| (t * 1000.).round() as u64 / 1000;
         let track_only =
             v.playing_file && v == view && second(previous) == second(view.time.position());
         v.clone_from(view);
-        (old != (v.playing_file, v.trim, v.hidden), track_only, true)
+        (old != (v.playing_file, v.hidden), track_only, true)
     });
     if resize_needed {
         resize(hwnd);
@@ -138,10 +138,10 @@ pub fn refresh(hwnd: HWND, view: &View) {
                 let s = scale(hwnd);
                 let p = layout(hwnd, view);
                 let band = RECT {
-                    left: 0,
-                    top: (p.top * s).round() as i32,
-                    right: (p.width * s).round() as i32,
-                    bottom: ((p.top + 31.) * s).round() as i32,
+                    left: ((p.track.x - 16.).max(0.) * s).floor() as i32,
+                    top: (p.top * s).floor() as i32,
+                    right: ((p.track.x + p.track.w + 16.).min(p.width) * s).ceil() as i32,
+                    bottom: (p.height * s).ceil() as i32,
                 };
                 InvalidateRect(hwnd, &band, 0);
             } else {
@@ -240,6 +240,21 @@ pub fn create() -> Result<(HWND, HWND), String> {
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
             (&dark as *const i32).cast(),
+            4,
+        );
+        // Harmonize Windows 11 title bar and border with Sundial's warm obsidian-umber.
+        let caption: u32 = 0x000d111a; // RGB(0x1a, 0x11, 0x0d)
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR as u32,
+            (&caption as *const u32).cast(),
+            4,
+        );
+        let border: u32 = 0x00162033; // RGB(0x33, 0x20, 0x16)
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR as u32,
+            (&border as *const u32).cast(),
             4,
         );
         // The host consumes input. mpv's nested window only presents frames.

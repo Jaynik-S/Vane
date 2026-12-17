@@ -44,32 +44,47 @@ impl Canvas {
         top: f32,
         s: f32,
         background: u32,
-        draw: impl FnOnce(&mut Self, f32),
+        draw: impl FnOnce(&mut Self),
     ) {
         unsafe {
             let mut ps = PAINTSTRUCT::default();
             let screen = BeginPaint(hwnd, &mut ps);
-            let y = (top * s).round() as i32;
-            let h = ((height * s).round() as i32).min(ps.rcPaint.bottom) - y;
-            let w = (width * s).round() as i32;
-            if h > 0 && w > 0 {
+            let clip_left = ps.rcPaint.left.max(0);
+            let clip_top = ps.rcPaint.top.max((top * s).floor() as i32);
+            let clip_right = ps.rcPaint.right.min((width * s).ceil() as i32);
+            let clip_bottom = ps.rcPaint.bottom.min((height * s).ceil() as i32);
+            let bw = clip_right - clip_left;
+            let bh = clip_bottom - clip_top;
+            if bw > 0 && bh > 0 {
                 let dc = CreateCompatibleDC(screen);
-                let bmp = CreateCompatibleBitmap(screen, w, h);
+                let bmp = CreateCompatibleBitmap(screen, bw, bh);
                 let old = SelectObject(dc, bmp);
                 let mut g = null_mut();
                 if GdipCreateFromHDC(dc, &mut g) == 0 {
                     GdipGraphicsClear(g, background);
                     GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
                     GdipScaleWorldTransform(g, s, s, MatrixOrderPrepend);
-                    GdipTranslateWorldTransform(g, 0., -top, MatrixOrderPrepend);
+                    GdipTranslateWorldTransform(
+                        g,
+                        -(clip_left as f32) / s,
+                        -(clip_top as f32) / s,
+                        MatrixOrderPrepend,
+                    );
                     let mut canvas = Canvas {
                         g,
                         labels: Vec::new(),
                     };
-                    draw(&mut canvas, h as f32 / s);
+                    draw(&mut canvas);
                     GdipDeleteGraphics(g);
                     SetBkMode(dc, TRANSPARENT as i32);
                     for (r, label, size, weight, color) in canvas.labels {
+                        let left = (r.x * s).round() as i32 - clip_left;
+                        let top = (r.y * s).round() as i32 - clip_top;
+                        let right = ((r.x + r.w) * s).round() as i32 - clip_left;
+                        let bottom = ((r.y + r.h) * s).round() as i32 - clip_top;
+                        if right <= 0 || bottom <= 0 || left >= bw || top >= bh {
+                            continue;
+                        }
                         let font = CreateFontW(
                             -(size * s).round() as i32,
                             0,
@@ -90,10 +105,10 @@ impl Canvas {
                         SetTextColor(dc, color.swap_bytes() >> 8);
                         let text: Vec<_> = label.encode_utf16().collect();
                         let mut rect = RECT {
-                            left: (r.x * s).round() as i32,
-                            top: (r.y * s).round() as i32 - y,
-                            right: ((r.x + r.w) * s).round() as i32,
-                            bottom: ((r.y + r.h) * s).round() as i32 - y,
+                            left,
+                            top,
+                            right,
+                            bottom,
                         };
                         DrawTextW(
                             dc,
@@ -105,7 +120,7 @@ impl Canvas {
                         SelectObject(dc, old_font);
                         DeleteObject(font);
                     }
-                    BitBlt(screen, 0, y, w, h, dc, 0, 0, SRCCOPY);
+                    BitBlt(screen, clip_left, clip_top, bw, bh, dc, 0, 0, SRCCOPY);
                 }
                 SelectObject(dc, old);
                 DeleteObject(bmp);
@@ -129,29 +144,175 @@ impl Canvas {
         }
     }
 
+    fn linear_brush(
+        &self,
+        p1: PointF,
+        p2: PointF,
+        stops: &[(f32, u32)],
+        draw: impl FnOnce(*mut GpBrush),
+    ) {
+        if stops.len() < 2 {
+            return;
+        }
+        let colors: Vec<u32> = stops.iter().map(|&(_, c)| c).collect();
+        let positions: Vec<f32> = stops.iter().map(|&(p, _)| p).collect();
+        unsafe {
+            let mut brush = null_mut();
+            if GdipCreateLineBrush(
+                &p1,
+                &p2,
+                colors[0],
+                *colors.last().unwrap(),
+                WrapModeTileFlipXY,
+                &mut brush,
+            ) == 0
+            {
+                GdipSetLinePresetBlend(
+                    brush,
+                    colors.as_ptr(),
+                    positions.as_ptr(),
+                    stops.len() as i32,
+                );
+                draw(brush.cast());
+                GdipDeleteBrush(brush.cast());
+            }
+        }
+    }
+
+    fn rounded_path(rect: Rect, r: f32, draw: impl FnOnce(*mut GpPath)) {
+        let Rect { x, y, w, h } = rect;
+        let r = r.min(w / 2.).min(h / 2.);
+        let d = r * 2.;
+        if d <= 0. {
+            return;
+        }
+        unsafe {
+            let mut p = null_mut();
+            if GdipCreatePath(FillModeAlternate, &mut p) == 0 {
+                for (px, py, angle) in [
+                    (x, y, 180.),
+                    (x + w - d, y, 270.),
+                    (x + w - d, y + h - d, 0.),
+                    (x, y + h - d, 90.),
+                ] {
+                    GdipAddPathArc(p, px, py, d, d, angle, 90.);
+                }
+                GdipClosePathFigure(p);
+                draw(p);
+                GdipDeletePath(p);
+            }
+        }
+    }
+
+    pub fn gradient_rect(&self, rect: Rect, vertical: bool, stops: &[(f32, u32)]) {
+        if rect.w <= 0. || rect.h <= 0. {
+            return;
+        }
+        let p1 = PointF {
+            X: rect.x,
+            Y: rect.y,
+        };
+        let p2 = if vertical {
+            PointF {
+                X: rect.x,
+                Y: rect.y + rect.h,
+            }
+        } else {
+            PointF {
+                X: rect.x + rect.w,
+                Y: rect.y,
+            }
+        };
+        self.linear_brush(p1, p2, stops, |b| unsafe {
+            GdipFillRectangle(self.g, b, rect.x, rect.y, rect.w, rect.h);
+        });
+    }
+
+    pub fn gradient_line(&self, x1: f32, x2: f32, y: f32, width: f32, stops: &[(f32, u32)]) {
+        if x2 <= x1 + 0.25 {
+            return;
+        }
+        let p1 = PointF { X: x1 - 1., Y: y };
+        let p2 = PointF { X: x2 + 1., Y: y };
+        self.linear_brush(p1, p2, stops, |b| unsafe {
+            let mut pen = null_mut();
+            if GdipCreatePen2(b, width, UnitPixel, &mut pen) == 0 {
+                GdipSetPenLineCap197819(pen, LineCapRound, LineCapRound, DashCapRound);
+                let pts = [PointF { X: x1, Y: y }, PointF { X: x2, Y: y }];
+                GdipDrawLines(self.g, pen, pts.as_ptr(), 2);
+                GdipDeletePen(pen);
+            }
+        });
+    }
+
+    pub fn band_glow(&self, x1: f32, x2: f32, y: f32, rgb: u32, strength: f32) {
+        if x2 <= x1 + 0.5 {
+            return;
+        }
+        let rgb = rgb & 0x00ff_ffff;
+        for (width, alpha) in [(16., 0.10), (11., 0.16), (7.5, 0.24), (4.8, 0.34)] {
+            let a = ((alpha * strength * 255.).round() as u32).min(255);
+            self.line([(x1, y), (x2, y)], width, (a << 24) | rgb);
+        }
+    }
+
+    pub fn radial_glow(&self, x: f32, y: f32, rx: f32, ry: f32, center_color: u32) {
+        if rx <= 0. || ry <= 0. {
+            return;
+        }
+        unsafe {
+            let mut path = null_mut();
+            if GdipCreatePath(FillModeAlternate, &mut path) == 0 {
+                GdipAddPathEllipse(path, x - rx, y - ry, rx * 2., ry * 2.);
+                let mut brush = null_mut();
+                if GdipCreatePathGradientFromPath(path, &mut brush) == 0 {
+                    let center = PointF { X: x, Y: y };
+                    GdipSetPathGradientCenterPoint(brush, &center);
+                    GdipSetPathGradientCenterColor(brush, center_color);
+                    let surround = center_color & 0x00ff_ffff;
+                    let mut count = 1;
+                    GdipSetPathGradientSurroundColorsWithCount(brush, &surround, &mut count);
+                    GdipFillPath(self.g, brush.cast(), path);
+                    GdipDeleteBrush(brush.cast());
+                }
+                GdipDeletePath(path);
+            }
+        }
+    }
+
     pub fn circle(&self, x: f32, y: f32, r: f32, color: u32) {
         self.brush(color, |b| unsafe {
             GdipFillEllipse(self.g, b, x - r, y - r, r * 2., r * 2.);
         });
     }
 
+    pub fn circle_stroke(&self, x: f32, y: f32, r: f32, width: f32, color: u32) {
+        self.pen(color, width, |p| unsafe {
+            GdipDrawEllipse(self.g, p, x - r, y - r, r * 2., r * 2.);
+        });
+    }
+
     pub fn rounded(&self, rect: Rect, r: f32, color: u32) {
-        let Rect { x, y, w, h } = rect;
-        let d = r * 2.;
-        self.brush(color, |b| unsafe {
-            let mut p = null_mut();
-            GdipCreatePath(FillModeAlternate, &mut p);
-            for (px, py, angle) in [
-                (x, y, 180.),
-                (x + w - d, y, 270.),
-                (x + w - d, y + h - d, 0.),
-                (x, y + h - d, 90.),
-            ] {
-                GdipAddPathArc(p, px, py, d, d, angle, 90.);
-            }
-            GdipClosePathFigure(p);
-            GdipFillPath(self.g, b, p);
-            GdipDeletePath(p);
+        self.brush(color, |b| {
+            Self::rounded_path(rect, r, |p| unsafe {
+                GdipFillPath(self.g, b, p);
+            });
+        });
+    }
+
+    pub fn rounded_gradient(&self, rect: Rect, r: f32, stops: &[(f32, u32)]) {
+        let p1 = PointF {
+            X: rect.x,
+            Y: rect.y,
+        };
+        let p2 = PointF {
+            X: rect.x + rect.w,
+            Y: rect.y,
+        };
+        self.linear_brush(p1, p2, stops, |b| {
+            Self::rounded_path(rect, r, |p| unsafe {
+                GdipFillPath(self.g, b, p);
+            });
         });
     }
 
@@ -159,6 +320,16 @@ impl Canvas {
         let pts = points.map(|(x, y)| PointF { X: x, Y: y });
         self.brush(color, |b| unsafe {
             GdipFillPolygon(self.g, b, pts.as_ptr(), N as i32, FillModeAlternate);
+        });
+    }
+
+    pub fn polygon_soft<const N: usize>(&self, points: [(f32, f32); N], stroke: f32, color: u32) {
+        let pts = points.map(|(x, y)| PointF { X: x, Y: y });
+        self.brush(color, |b| unsafe {
+            GdipFillPolygon(self.g, b, pts.as_ptr(), N as i32, FillModeAlternate);
+        });
+        self.pen(color, stroke, |p| unsafe {
+            GdipDrawPolygon(self.g, p, pts.as_ptr(), N as i32);
         });
     }
 

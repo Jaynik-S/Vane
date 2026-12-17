@@ -5,22 +5,16 @@ use crate::{
     timeline::{Edge, Timeline},
 };
 
+pub const BAR_HEIGHT: f32 = 76.;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
     Open,
     Play,
-    Back,
-    Forward,
-    Mute,
-    Volume,
     Rate,
     Trim,
-    Fullscreen,
-    Mark(Edge),
     Handle(Edge),
-    Clear,
     Export,
-    Mode,
     Seek,
     Video,
 }
@@ -96,8 +90,9 @@ pub struct Layout {
     pub width: f32,
     pub height: f32,
     pub top: f32,
+    pub row: f32,
+    pub clock: Rect,
     pub track: Rect,
-    pub volume: Rect,
     pub buttons: Vec<(Action, Rect)>,
 }
 
@@ -110,51 +105,42 @@ impl Layout {
         } else if !view.playing_file {
             0.
         } else {
-            height - if view.trim { 164. } else { 88. }
+            (height - BAR_HEIGHT).max(0.)
         };
-        let row = top + 54.;
-        let track = Rect::centered(w / 2., top + 18., (w - 52.).max(1.), 26.);
-        let volume = Rect::centered(w - 248., row, 64., 28.);
-        let mut buttons = Vec::with_capacity(16);
+        let row = top + BAR_HEIGHT / 2.;
+        let long_clock = view.time.duration() >= 3600.;
+        let (clock_x, clock_w, track_left) = if long_clock {
+            (108., 74., 162.)
+        } else {
+            (98., 56., 146.)
+        };
+        let track_right = (w - 196.).max(track_left + 1.);
+        let clock = Rect::centered(clock_x, row, clock_w, 28.);
+        let track = Rect::centered(
+            (track_left + track_right) / 2.,
+            row,
+            track_right - track_left,
+            30.,
+        );
+        let mut buttons = Vec::with_capacity(8);
         if !view.playing_file {
-            buttons.push((Open, Rect::centered(w / 2., height / 2. + 34., 174., 44.)));
+            buttons.push((Open, Rect::centered(w / 2., height / 2. + 46., 176., 44.)));
         } else if !view.hidden {
             for (action, x, size) in [
-                (Open, 32., 36.),
-                (Back, 82., 36.),
-                (Play, 130., 42.),
-                (Forward, 178., 36.),
-                (Mute, w - 302., 36.),
-                (Rate, w - 174., 64.),
-                (Trim, w - 96., 80.),
-                (Fullscreen, w - 30., 36.),
+                (Play, 41., 38.),
+                (Rate, w - 145., 54.),
+                (Trim, w - 90., 38.),
+                (Export, w - 40., 38.),
             ] {
-                buttons.push((
-                    action,
-                    Rect::centered(x, row, size, if action == Play { 42. } else { 34. }),
-                ));
+                buttons.push((action, Rect::centered(x, row, size, 38.)));
             }
-            buttons.push((Volume, volume));
             if view.trim {
                 for (edge, time, offset) in [
-                    (Edge::In, view.time.start(), -5.),
-                    (Edge::Out, view.time.end(), 5.),
+                    (Edge::In, view.time.start(), -4.),
+                    (Edge::Out, view.time.end(), 4.),
                 ] {
                     let x = track.x + track.w * view.time.fraction(time) as f32;
-                    buttons.push((
-                        Handle(edge),
-                        Rect::centered(x + offset, top + 18., 16., 28.),
-                    ));
-                }
-                let y = top + 115.;
-                for (action, x, size) in [
-                    (Mark(Edge::In), 89., 138.),
-                    (Mark(Edge::Out), 239., 146.),
-                    (Clear, 352., 64.),
-                    (Mode, w - 209., 112.),
-                    (Export, w - 80., 120.),
-                ] {
-                    buttons.push((action, Rect::centered(x, y, size, 34.)));
+                    buttons.push((Handle(edge), Rect::centered(x + offset, row, 18., 34.)));
                 }
             }
             buttons.push((Seek, track));
@@ -163,8 +149,9 @@ impl Layout {
             width,
             height,
             top,
+            row,
+            clock,
             track,
-            volume,
             buttons,
         }
     }
@@ -185,7 +172,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn trim_and_transport_targets_are_reachable_at_minimum_width() {
+    fn inline_trim_and_transport_targets_are_reachable_at_minimum_width() {
         let mut v = View {
             playing_file: true,
             trim: true,
@@ -197,20 +184,35 @@ mod tests {
             let (x, y) = r.center();
             assert_eq!(p.hit(x, y), Some(a));
         }
-        assert_eq!(p.track.fraction(-1.), 0.);
-        assert_eq!(p.track.fraction(360.), 0.5);
-        assert_eq!(p.track.fraction(800.), 1.);
+        assert_eq!(p.track.fraction(p.track.x - 10.), 0.);
+        assert!((p.track.fraction(p.track.center().0) - 0.5).abs() < 1e-6);
+        assert_eq!(p.track.fraction(p.track.x + p.track.w + 10.), 1.);
+    }
+
+    #[test]
+    fn trim_toggle_preserves_video_viewport_height() {
+        let mut v = View {
+            playing_file: true,
+            ..Default::default()
+        };
+        let plain = Layout::new(&v, 1280., 720.);
+        v.trim = true;
+        let trimmed = Layout::new(&v, 1280., 720.);
+        assert_eq!(plain.top, trimmed.top);
+        assert_eq!(plain.row, trimmed.row);
+        assert_eq!(plain.track.x, trimmed.track.x);
+        assert_eq!(plain.track.w, trimmed.track.w);
     }
 
     #[test]
     fn fullscreen_and_welcome_do_not_leave_invisible_buttons() {
         let mut v = View::default();
         let p = Layout::new(&v, 900., 600.);
-        assert_eq!(p.hit(450., 334.), Some(Action::Open));
-        assert_eq!(p.hit(130., 566.), None);
+        assert_eq!(p.hit(450., 346.), Some(Action::Open));
+        assert_eq!(p.hit(41., 562.), None);
         v.playing_file = true;
         v.hidden = true;
         let p = Layout::new(&v, 900., 600.);
-        assert_eq!(p.hit(130., 566.), Some(Action::Video));
+        assert_eq!(p.hit(41., 562.), Some(Action::Video));
     }
 }
