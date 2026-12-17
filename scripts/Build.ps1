@@ -32,18 +32,18 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Build failed for $target" }
 
     & "$PSScriptRoot\Get-Mpv.ps1" -Arch $Arch
-    $name = "Kite-$Arch"
+    $name = "Vane-$Arch"
     if ($WithFFmpeg) { $name += '-with-ffmpeg' }
     $out = Join-Path $root "dist\$name"
     New-Item -ItemType Directory -Force -Path $out | Out-Null
-    $files = @("$targetDir\release\kite.exe", "$root\runtime\$Arch\libmpv-2.dll", "$root\README.md")
+    $files = @("$targetDir\release\vane.exe", "$root\runtime\$Arch\libmpv-2.dll", "$root\README.md")
     if ($WithFFmpeg) {
         $files += (Get-Command ffmpeg.exe -CommandType Application -ErrorAction Stop).Source
     }
     foreach ($file in $files) { Copy-Item -LiteralPath $file -Destination $out -Force }
     $members = foreach ($file in $files) { Join-Path $out (Split-Path $file -Leaf) }
     Compress-Archive -LiteralPath $members -DestinationPath "$out.zip" -Force
-    Write-Output "$out\kite.exe"
+    Write-Output "$out\vane.exe"
     Write-Output "$out.zip"
 } finally {
     Pop-Location

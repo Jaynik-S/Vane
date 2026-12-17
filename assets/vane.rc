@@ -1,4 +1,4 @@
-1 ICON "assets/kite.ico"
+1 ICON "assets/vane.ico"
 
 1 VERSIONINFO
 FILEVERSION 0,1,0,0
@@ -10,10 +10,10 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription", "Kite video player"
+            VALUE "FileDescription", "Vane video player"
             VALUE "FileVersion", "0.1.0"
-            VALUE "OriginalFilename", "kite.exe"
-            VALUE "ProductName", "Kite"
+            VALUE "OriginalFilename", "vane.exe"
+            VALUE "ProductName", "Vane"
             VALUE "ProductVersion", "0.1.0"
         END
     END

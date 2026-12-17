@@ -1,8 +1,8 @@
-use kite::ui::{Layout, View};
 use std::{
     cell::RefCell,
     ptr::{null, null_mut},
 };
+use vane::ui::{Layout, View};
 use windows_sys::{
     Win32::{
         Foundation::*,
@@ -53,7 +53,7 @@ pub fn fullscreen(hwnd: HWND, saved: &mut WINDOWPLACEMENT, enable: bool) {
 }
 
 pub fn cursor(view: &View) {
-    use kite::ui::Action::*;
+    use vane::ui::Action::*;
     unsafe {
         let icon = match view.hover {
             _ if view.hidden => null_mut(),
@@ -178,7 +178,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                 // These modal loops dispatch WAKE directly to this procedure,
                 // bypassing App::message. A pending mpv queue won't wake us
                 // again until drained, including when quit is requested.
-                PostMessageW(hwnd, kite::player::WAKE, 0, 0);
+                PostMessageW(hwnd, vane::player::WAKE, 0, 0);
                 return DefWindowProcW(hwnd, msg, w, l);
             }
             WM_ERASEBKGND => return 1,
@@ -207,7 +207,7 @@ pub fn create() -> Result<(HWND, HWND), String> {
             hIcon: LoadIconW(instance, std::ptr::without_provenance(1)),
             lpfnWndProc: Some(procedure),
             hInstance: instance,
-            lpszClassName: w!("Kite.Player"),
+            lpszClassName: w!("Vane.Player"),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             style: CS_DBLCLKS,
             ..Default::default()
@@ -221,7 +221,7 @@ pub fn create() -> Result<(HWND, HWND), String> {
         let hwnd = CreateWindowExW(
             WS_EX_ACCEPTFILES,
             class.lpszClassName,
-            w!("Kite"),
+            w!("Vane"),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

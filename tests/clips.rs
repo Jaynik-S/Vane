@@ -1,8 +1,8 @@
-use kite::{
+use std::{fs, path::Path, process::Command};
+use vane::{
     export::{self, Mode},
     timeline::{Edge, Timeline},
 };
-use std::{fs, path::Path, process::Command};
 
 fn probe(path: &Path, entry: &str) -> String {
     let result = Command::new("ffprobe")
@@ -42,7 +42,7 @@ fn video_packets(path: &Path) -> Vec<String> {
 #[test]
 #[ignore = "requires FFmpeg with libx264 and ffprobe on PATH"]
 fn export_real_clips() {
-    let dir = std::env::temp_dir().join(format!("kite clips {}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vane clips {}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let mut t = Timeline::default();
     t.set_duration(5.0);

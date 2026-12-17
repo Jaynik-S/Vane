@@ -1,5 +1,5 @@
 //! Lightweight persisted user preferences. Stored as plain key=value lines
-//! under %APPDATA%\Kite\settings.ini (or KITE_SETTINGS_PATH when set).
+//! under %APPDATA%\Vane\settings.ini (or VANE_SETTINGS_PATH when set).
 use crate::export::Mode;
 use std::{
     env, fs,
@@ -526,23 +526,39 @@ impl Settings {
     }
 
     pub fn path() -> Option<PathBuf> {
-        if let Some(custom) = env::var_os("KITE_SETTINGS_PATH") {
+        if let Some(custom) =
+            env::var_os("VANE_SETTINGS_PATH").or_else(|| env::var_os("KITE_SETTINGS_PATH"))
+        {
             if !custom.is_empty() {
                 return Some(PathBuf::from(custom));
             }
         }
         if let Some(appdata) = env::var_os("APPDATA").or_else(|| env::var_os("LOCALAPPDATA")) {
-            return Some(PathBuf::from(appdata).join("Kite").join("settings.ini"));
+            return Some(PathBuf::from(appdata).join("Vane").join("settings.ini"));
         }
         env::current_exe()
             .ok()
-            .map(|exe| exe.with_file_name("kite-settings.ini"))
+            .map(|exe| exe.with_file_name("vane-settings.ini"))
     }
 
     pub fn load() -> Self {
-        Self::path()
-            .and_then(|p| Self::load_from(&p).ok())
-            .unwrap_or_default()
+        if let Some(p) = Self::path() {
+            if let Ok(loaded) = Self::load_from(&p) {
+                return loaded;
+            }
+        }
+        // Gracefully migrate legacy %APPDATA%\Kite\settings.ini if present.
+        if env::var_os("VANE_SETTINGS_PATH").is_none()
+            && env::var_os("KITE_SETTINGS_PATH").is_none()
+        {
+            if let Some(appdata) = env::var_os("APPDATA").or_else(|| env::var_os("LOCALAPPDATA")) {
+                let legacy = PathBuf::from(appdata).join("Kite").join("settings.ini");
+                if let Ok(loaded) = Self::load_from(&legacy) {
+                    return loaded;
+                }
+            }
+        }
+        Self::default()
     }
 
     pub fn load_from(path: &Path) -> Result<Self, String> {
@@ -591,7 +607,7 @@ mod tests {
         let encoded = s.serialize();
         assert_eq!(Settings::parse(&encoded), s);
 
-        let dir = env::temp_dir().join(format!("kite-settings-test-{}", std::process::id()));
+        let dir = env::temp_dir().join(format!("vane-settings-test-{}", std::process::id()));
         let file = dir.join("settings.ini");
         s.save_to(&file).unwrap();
         assert_eq!(Settings::load_from(&file).unwrap(), s);

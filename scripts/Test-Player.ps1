@@ -5,29 +5,29 @@ $ErrorActionPreference = 'Stop'
 $exe = (Resolve-Path -LiteralPath $Player).Path
 $ffmpeg = Join-Path (Split-Path -Parent $exe) 'ffmpeg.exe'
 if (!(Test-Path -LiteralPath $ffmpeg)) { $ffmpeg = (Get-Command ffmpeg.exe).Source }
-if (!('KiteTest' -as [type])) {
+if (!('VaneTest' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
-public static class KiteTest {
+public static class VaneTest {
     [DllImport("user32.dll")]
     public static extern bool PostMessageW(IntPtr hwnd, uint message, IntPtr key, IntPtr data);
 }
 '@
 }
 function Send-PlayerKey([int]$Key) {
-    if (![KiteTest]::PostMessageW($window, 0x100, $Key, 0)) { throw "Cannot post key $Key" }
-    [void][KiteTest]::PostMessageW($window, 0x101, $Key, 0)
+    if (![VaneTest]::PostMessageW($window, 0x100, $Key, 0)) { throw "Cannot post key $Key" }
+    [void][VaneTest]::PostMessageW($window, 0x101, $Key, 0)
 }
 
-$dir = Join-Path ([IO.Path]::GetTempPath()) ("kite-" + [guid]::NewGuid())
+$dir = Join-Path ([IO.Path]::GetTempPath()) ("vane-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $dir | Out-Null
-$previousLog = $env:KITE_MPV_LOG
+$previousLog = $env:VANE_MPV_LOG
 try {
     foreach ($ext in 'mp4', 'mkv', 'mov') {
         $video = Join-Path $dir "test clip.$ext"
         $log = Join-Path $dir "$ext.log"
-        $env:KITE_MPV_LOG = $log
+        $env:VANE_MPV_LOG = $log
         & $ffmpeg -v error -nostdin -n -f lavfi -i 'testsrc2=s=640x360:r=30' -f lavfi -i 'anullsrc=r=48000:cl=stereo' -t 25 -c:v libx264 -preset ultrafast -g 30 -c:a aac $video
         if ($LASTEXITCODE) { throw 'Cannot create test video' }
         $child = Start-Process -FilePath $exe -ArgumentList ('"' + $video + '"') -PassThru
@@ -42,7 +42,7 @@ try {
                 (Select-String -LiteralPath $log -SimpleMatch 'playback restart complete' -Quiet))
             if ($ext -eq 'mkv') {
                 # Exercise the Win32 sizing loop while mpv posts time updates.
-                [void][KiteTest]::PostMessageW($window, 0x112, 0xF000, 0)
+                [void][VaneTest]::PostMessageW($window, 0x112, 0xF000, 0)
                 Start-Sleep -Milliseconds 150
                 Send-PlayerKey 39
                 Start-Sleep -Milliseconds 650
@@ -91,5 +91,5 @@ try {
     }
     Remove-Item -LiteralPath $dir
 } finally {
-    $env:KITE_MPV_LOG = $previousLog
+    $env:VANE_MPV_LOG = $previousLog
 }

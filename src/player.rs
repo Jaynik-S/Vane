@@ -80,7 +80,7 @@ impl Api {
             }
             let version: unsafe extern "C" fn() -> u32 = symbol!("client_api_version");
             if version() >> 16 != 2 {
-                return Err("Kite needs libmpv API version 2.".into());
+                return Err("Vane needs libmpv API version 2.".into());
             }
             Ok(Self {
                 create: symbol!("create"),
@@ -172,7 +172,7 @@ impl Player {
             api.check(unsafe { (api.option)(handle, k.as_ptr(), v.as_ptr()) })
                 .map_err(|e| format!("{key}: {e}"))?;
         }
-        if let Ok(log) = std::env::var("KITE_MPV_LOG") {
+        if let Ok(log) = std::env::var("VANE_MPV_LOG").or_else(|_| std::env::var("KITE_MPV_LOG")) {
             let file = CString::new(log).map_err(|e| e.to_string())?;
             api.check(unsafe { (api.option)(handle, c"log-file".as_ptr(), file.as_ptr()) })?;
         }

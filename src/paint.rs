@@ -1,6 +1,6 @@
 //! Sundial S1 styling on the L1 Inline single-row layout.
 use crate::canvas::Canvas;
-use kite::{
+use vane::{
     timeline::{Edge, clock, format_speed},
     ui::{Action::*, Layout, Rect, View},
 };
@@ -99,30 +99,43 @@ fn welcome(c: &mut Canvas, v: &View, p: &Layout) {
         &SILK_WELCOME,
     );
     let (x, y) = (p.width / 2., p.height / 2.);
-    let k = y - 54.;
+    let k = y - 62.;
 
-    // Subtle sundial ambient warmth behind the emblem.
+    // Subtle sundial ambient warmth behind the Vane gnomon emblem.
     c.radial_glow(x, k, 130., 96., 0x2cff9d47);
-    c.radial_glow(x + 4., k, 52., 48., 0x38ffdd9b);
+    c.radial_glow(x + 6., k, 54., 46., 0x38ffdd9b);
 
-    // Delicate curved brass sundial caliper arcs framing the play emblem.
-    c.arc((x, k), 44., (132., 96.), 2.2, BRASS);
-    c.arc((x, k), 44., (-48., 96.), 2.2, BRASS);
-    c.line([(x - 50., k), (x - 44., k)], 1.8, BRASS);
-    c.line([(x + 44., k), (x + 50., k)], 1.8, BRASS);
-
-    // Folded gold-leaf play symbol.
-    c.polygon([(x - 16., k - 20.), (x + 22., k), (x - 4., k)], 0xffffe297);
-    c.polygon([(x - 4., k), (x + 22., k), (x - 16., k + 20.)], 0xffd98b54);
-    c.polygon(
-        [
-            (x - 16., k - 20.),
-            (x - 4., k),
-            (x - 16., k + 20.),
-            (x - 12., k),
-        ],
-        0xfffffbdc,
+    // Sculpted Vane brass gnomon rising off a luminous horizon line.
+    let u = 0.72;
+    c.line(
+        [(x - 38. * u, k + 24. * u), (x + 38. * u, k + 24. * u)],
+        3.2,
+        BRASS,
     );
+    c.polygon_soft(
+        [
+            (x - 22. * u, k + 22. * u),
+            (x + 34. * u, k - 27. * u),
+            (x + 2. * u, k + 22. * u),
+        ],
+        1.2,
+        0xfffff4cf,
+    );
+    c.polygon_soft(
+        [
+            (x + 2. * u, k + 22. * u),
+            (x + 34. * u, k - 27. * u),
+            (x + 22. * u, k + 22. * u),
+        ],
+        1.2,
+        0xffd9894f,
+    );
+    c.line(
+        [(x - 20. * u, k + 20. * u), (x + 32. * u, k - 25. * u)],
+        1.8,
+        GLINT,
+    );
+    c.text(Rect::centered(x, y - 4., 160., 28.), "Vane", 20., 600, FG);
 
     let r = p.buttons[0].1;
     let hot = v.hover == Some(Open);

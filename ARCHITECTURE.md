@@ -1,6 +1,6 @@
-# Kite
+# Vane
 
-Kite is a local Windows video player with one clip selection. The first target is native Windows ARM64. The same sources target x64.
+Vane is a local Windows video player with one clip selection. The first target is native Windows ARM64. The same sources target x64.
 
 ## Design
 

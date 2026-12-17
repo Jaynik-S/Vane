@@ -1,17 +1,17 @@
 //! Compact, Sundial-styled floating settings panel with General and Shortcuts tabs.
 use crate::{canvas::Canvas, dialog, window};
-use kite::{
+use std::{
+    path::Path,
+    ptr::{null, null_mut},
+    sync::OnceLock,
+};
+use vane::{
     export::Mode,
     settings::{
         BindAction, Keybinds, SEEK_STEPS, SPEED_STEPS, Settings, VOLUME_STEPS, key_display,
     },
     timeline::format_speed,
     ui::Rect,
-};
-use std::{
-    path::Path,
-    ptr::{null, null_mut},
-    sync::OnceLock,
 };
 use windows_sys::{
     Win32::{
@@ -950,7 +950,7 @@ fn ensure_panel_class() -> bool {
         let class = WNDCLASSW {
             lpfnWndProc: Some(panel_proc),
             hInstance: instance,
-            lpszClassName: w!("Kite.SettingsPanel"),
+            lpszClassName: w!("Vane.SettingsPanel"),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             ..Default::default()
         };
@@ -1012,7 +1012,7 @@ pub fn show(
         let instance = GetModuleHandleW(null());
         let panel = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-            w!("Kite.SettingsPanel"),
+            w!("Vane.SettingsPanel"),
             null(),
             WS_POPUP | WS_CLIPSIBLINGS,
             x,
@@ -1105,6 +1105,6 @@ pub fn show(
 
         SetWindowLongPtrW(panel, GWLP_USERDATA, 0);
         DestroyWindow(panel);
-        PostMessageW(hwnd, kite::player::WAKE, 0, 0);
+        PostMessageW(hwnd, vane::player::WAKE, 0, 0);
     }
 }

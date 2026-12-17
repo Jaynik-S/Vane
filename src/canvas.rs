@@ -1,7 +1,7 @@
 //! Double-buffer the control strip only. GDI+ draws the vector shapes, then
 //! GDI draws ClearType labels in one pass before the buffer is presented.
-use kite::ui::Rect;
 use std::ptr::null_mut;
+use vane::ui::Rect;
 use windows_sys::{
     Win32::{
         Foundation::*,
@@ -334,13 +334,6 @@ impl Canvas {
             Self::rounded_path(rect, r, |p| unsafe {
                 GdipFillPath(self.g, b, p);
             });
-        });
-    }
-
-    pub fn polygon<const N: usize>(&self, points: [(f32, f32); N], color: u32) {
-        let pts = points.map(|(x, y)| PointF { X: x, Y: y });
-        self.brush(color, |b| unsafe {
-            GdipFillPolygon(self.g, b, pts.as_ptr(), N as i32, FillModeAlternate);
         });
     }
 

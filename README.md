@@ -1,6 +1,6 @@
-# Kite
+# Vane
 
-A native Windows video player and single-clip trimmer. Open **kite.exe** with **libmpv-2.dll** beside it. Drop a local video, press **Ctrl+O**, or pass a file path on the command line. Media stays on your computer.
+A native Windows video player and single-clip trimmer. Open **vane.exe** with **libmpv-2.dll** beside it. Drop a local video, press **Ctrl+O**, or pass a file path on the command line. Media stays on your computer.
 
 ## Controls
 
@@ -25,11 +25,11 @@ A native Windows video player and single-clip trimmer. Open **kite.exe** with **
 
 1. Seek to the first frame and press **I**. Seek to the end and press **O**. The gold-leaf segment is the selected interval. Right-click the scissors icon or handles for **Reset trim** to restore the whole video.
 2. Right-click the export icon (or video) to switch between **Fast copy** and **Precise**. **Fast copy** performs a quick lossless stream copy (which can include footage before the In point or extra frames at the end). Use **Precise** when the boundaries matter; it re-encodes to H.264 and AAC in MP4 and is intended for SDR material.
-3. Click the export icon (or press **E**) and choose a new filename. Existing files are protected. You can keep watching while it exports. Closing Kite during export waits for the job to finish.
+3. Click the export icon (or press **E**) and choose a new filename. Existing files are protected. You can keep watching while it exports. Closing Vane during export waits for the job to finish.
 
 Exports use source time, regardless of viewing speed or mute. They include the first video stream and audio tracks when present. Subtitles, chapters, and attachments are omitted. Some codecs cannot be copied into every container.
 
-Export needs **ffmpeg.exe** beside Kite or on PATH. Use a static FFmpeg build with libx264 and AAC for Precise mode. Playback works without the FFmpeg executable.
+Export needs **ffmpeg.exe** beside Vane or on PATH. Use a static FFmpeg build with libx264 and AAC for Precise mode. Playback works without the FFmpeg executable.
 
 ## Build from source
 
@@ -47,11 +47,11 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo test --locked --test clips -- --ignored --nocapture
-.\scripts\Test-Player.ps1 -Player .\dist\Kite-aarch64\kite.exe
+.\scripts\Test-Player.ps1 -Player .\dist\Vane-aarch64\vane.exe
 ```
 
-The clip test generates and decodes MP4, MKV, and MOV fixtures using FFmpeg and ffprobe. The PowerShell check opens the actual player for playback, resizing, and keyboard tests. Substitute the x86_64 folder for an x64 build. Set the optional KITE_MPV_LOG environment variable to a new log file path for decoding diagnostics. Logs may include media paths.
+The clip test generates and decodes MP4, MKV, and MOV fixtures using FFmpeg and ffprobe. The PowerShell check opens the actual player for playback, resizing, and keyboard tests. Substitute the x86_64 folder for an x64 build. Set the optional VANE_MPV_LOG environment variable to a new log file path for decoding diagnostics. Logs may include media paths.
 
 ## Components
 
-Kite uses [windows-sys](https://github.com/microsoft/windows-rs) and the Win32 API. Playback uses [mpv](https://github.com/mpv-player/mpv) through the [shinchiro Windows builds](https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210). Clip export uses [FFmpeg](https://ffmpeg.org/). Third-party binaries are excluded from the source tree. The packaged files are for local use. Review component licenses and source distribution requirements before redistribution.
+Vane uses [windows-sys](https://github.com/microsoft/windows-rs) and the Win32 API. Playback uses [mpv](https://github.com/mpv-player/mpv) through the [shinchiro Windows builds](https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210). Clip export uses [FFmpeg](https://ffmpeg.org/). Third-party binaries are excluded from the source tree. The packaged files are for local use. Review component licenses and source distribution requirements before redistribution.

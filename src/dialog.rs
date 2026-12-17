@@ -1,5 +1,4 @@
 use crate::{canvas::Canvas, window};
-use kite::ui::Rect;
 use std::{
     ffi::OsString,
     os::windows::ffi::OsStringExt,
@@ -7,6 +6,7 @@ use std::{
     ptr::{null, null_mut},
     sync::OnceLock,
 };
+use vane::ui::Rect;
 use windows_sys::{
     Win32::{
         Foundation::*,
@@ -384,7 +384,7 @@ fn ensure_popup_class() -> bool {
         let class = WNDCLASSW {
             lpfnWndProc: Some(popup_proc),
             hInstance: instance,
-            lpszClassName: w!("Kite.PopupMenu"),
+            lpszClassName: w!("Vane.PopupMenu"),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             ..Default::default()
         };
@@ -452,7 +452,7 @@ pub fn menu(hwnd: HWND, labels: &[String], selected: usize, anchor: Option<Rect>
         let instance = GetModuleHandleW(null());
         let popup = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-            w!("Kite.PopupMenu"),
+            w!("Vane.PopupMenu"),
             null(),
             WS_POPUP | WS_CLIPSIBLINGS,
             x,
@@ -547,7 +547,7 @@ pub fn menu(hwnd: HWND, labels: &[String], selected: usize, anchor: Option<Rect>
 
         SetWindowLongPtrW(popup, GWLP_USERDATA, 0);
         DestroyWindow(popup);
-        PostMessageW(hwnd, kite::player::WAKE, 0, 0);
+        PostMessageW(hwnd, vane::player::WAKE, 0, 0);
         state.result
     }
 }

@@ -43,7 +43,7 @@ fn ffmpeg() -> Result<PathBuf, String> {
         .filter(|p| p.is_absolute())
         .map(|p| p.join("ffmpeg.exe"))
         .find(|p| p.is_file())
-        .ok_or_else(|| "Install FFmpeg or put ffmpeg.exe next to kite.exe to export clips.".into())
+        .ok_or_else(|| "Install FFmpeg or put ffmpeg.exe next to vane.exe to export clips.".into())
 }
 
 fn command(program: &Path, input: &Path, time: Timeline, mode: Mode, temp: &Path) -> Command {
@@ -108,7 +108,7 @@ pub fn run(input: &Path, time: Timeline, mode: Mode, dest: &Path) -> Result<(), 
     }
     let program = ffmpeg()?;
     let scratch = dest.with_file_name(format!(
-        ".kite-{}-{}",
+        ".vane-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -173,7 +173,7 @@ mod tests {
 
     #[test]
     fn publish_never_replaces_a_competing_file() {
-        let dir = env::temp_dir().join(format!("kite-test-{}", std::process::id()));
+        let dir = env::temp_dir().join(format!("vane-test-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let src = dir.join("partial");
         let dst = dir.join("final");

@@ -5,14 +5,14 @@ mod dialog;
 mod paint;
 mod settings_panel;
 mod window;
-use kite::{
+use std::{path::PathBuf, ptr::null_mut};
+use vane::{
     export::{self, Mode},
     player::{Event, Player, WAKE},
     settings::{BindAction, Settings, key_display},
     timeline::{Edge, RATES, Timeline, step_rate},
     ui::{Action, View},
 };
-use std::{path::PathBuf, ptr::null_mut};
 use window::wide;
 use windows_sys::{
     Win32::{
@@ -445,7 +445,7 @@ impl App {
         self.view.notice = Some("Opening…".into());
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         unsafe {
-            SetWindowTextW(self.hwnd, wide(&format!("{name}  —  Kite")).as_ptr());
+            SetWindowTextW(self.hwnd, wide(&format!("{name}  —  Vane")).as_ptr());
         }
         self.file = Some(path);
         Ok(())
@@ -566,7 +566,7 @@ impl App {
                     self.view.notice = Some(format!("Cannot play this file. {e}"));
                     self.file = None;
                     unsafe {
-                        SetWindowTextW(self.hwnd, w!("Kite"));
+                        SetWindowTextW(self.hwnd, w!("Vane"));
                     }
                 }
                 Event::CommandError(e) => v.notice = Some(e),
@@ -733,7 +733,7 @@ fn main() {
         }
         .run(),
         Err(e) => unsafe {
-            MessageBoxW(null_mut(), wide(&e).as_ptr(), w!("Kite"), MB_ICONERROR);
+            MessageBoxW(null_mut(), wide(&e).as_ptr(), w!("Vane"), MB_ICONERROR);
         },
     }
 }
