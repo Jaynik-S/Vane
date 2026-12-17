@@ -33,7 +33,7 @@ impl Drop for Graphics {
 
 pub struct Canvas {
     g: *mut GpGraphics,
-    labels: Vec<(Rect, String, f32, i32, u32)>,
+    labels: Vec<(Rect, String, f32, i32, u32, u32)>,
 }
 
 impl Canvas {
@@ -77,7 +77,7 @@ impl Canvas {
                     draw(&mut canvas);
                     GdipDeleteGraphics(g);
                     SetBkMode(dc, TRANSPARENT as i32);
-                    for (r, label, size, weight, color) in canvas.labels {
+                    for (r, label, size, weight, color, align) in canvas.labels {
                         let left = (r.x * s).round() as i32 - clip_left;
                         let top = (r.y * s).round() as i32 - clip_top;
                         let right = ((r.x + r.w) * s).round() as i32 - clip_left;
@@ -115,7 +115,7 @@ impl Canvas {
                             text.as_ptr(),
                             text.len() as i32,
                             &mut rect,
-                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                            align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
                         );
                         SelectObject(dc, old_font);
                         DeleteObject(font);
@@ -131,7 +131,20 @@ impl Canvas {
     }
 
     pub fn text(&mut self, r: Rect, label: impl Into<String>, size: f32, weight: i32, color: u32) {
-        self.labels.push((r, label.into(), size, weight, color));
+        self.text_aligned(r, label, size, weight, color, DT_CENTER);
+    }
+
+    pub fn text_aligned(
+        &mut self,
+        r: Rect,
+        label: impl Into<String>,
+        size: f32,
+        weight: i32,
+        color: u32,
+        align: u32,
+    ) {
+        self.labels
+            .push((r, label.into(), size, weight, color, align));
     }
 
     fn brush(&self, color: u32, draw: impl FnOnce(*mut GpBrush)) {
@@ -296,6 +309,14 @@ impl Canvas {
         self.brush(color, |b| {
             Self::rounded_path(rect, r, |p| unsafe {
                 GdipFillPath(self.g, b, p);
+            });
+        });
+    }
+
+    pub fn rounded_stroke(&self, rect: Rect, r: f32, width: f32, color: u32) {
+        self.pen(color, width, |pen| {
+            Self::rounded_path(rect, r, |p| unsafe {
+                GdipDrawPath(self.g, pen, p);
             });
         });
     }

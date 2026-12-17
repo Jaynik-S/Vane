@@ -15,6 +15,7 @@ use window::wide;
 use windows_sys::{
     Win32::{
         Foundation::*,
+        Graphics::Gdi::ScreenToClient,
         UI::{
             Controls::WM_MOUSELEAVE, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*,
         },
@@ -58,6 +59,25 @@ impl App {
         window::cursor(&self.view);
     }
 
+    fn sync_hover(&mut self) {
+        let mut pt = POINT::default();
+        unsafe {
+            if GetCursorPos(&mut pt) != 0 && ScreenToClient(self.hwnd, &mut pt) != 0 {
+                let s = window::scale(self.hwnd);
+                let layout = window::layout(self.hwnd, &self.view);
+                let (x, y) = (pt.x as f32 / s, pt.y as f32 / s);
+                self.view.hover = if x >= 0. && y >= 0. && x < layout.width && y < layout.height {
+                    layout.hit(x, y)
+                } else {
+                    None
+                };
+            } else {
+                self.view.hover = None;
+            }
+        }
+        window::cursor(&self.view);
+    }
+
     fn export_menu(&mut self) {
         let labels = [
             "Export clip…   (E)".into(),
@@ -69,7 +89,7 @@ impl App {
         } else {
             1
         };
-        if let Some(index) = dialog::menu(self.hwnd, &labels, current) {
+        if let Some(index) = dialog::menu(self.hwnd, &labels, current, None) {
             match index {
                 0 => self.export(),
                 1 => self.view.mode = Mode::Fast,
@@ -77,6 +97,7 @@ impl App {
                 _ => (),
             }
         }
+        self.sync_hover();
         self.poll();
     }
 
@@ -92,7 +113,7 @@ impl App {
             "Reset trim".into(),
             toggle.into(),
         ];
-        if let Some(index) = dialog::menu(self.hwnd, &labels, usize::MAX) {
+        if let Some(index) = dialog::menu(self.hwnd, &labels, usize::MAX, None) {
             match index {
                 0 => self.mark(Edge::In, self.view.time.position()),
                 1 => self.mark(Edge::Out, self.view.time.position()),
@@ -104,6 +125,7 @@ impl App {
                 _ => (),
             }
         }
+        self.sync_hover();
         self.poll();
     }
 
@@ -129,7 +151,7 @@ impl App {
             }
             .into(),
         ];
-        if let Some(index) = dialog::menu(self.hwnd, &labels, usize::MAX) {
+        if let Some(index) = dialog::menu(self.hwnd, &labels, usize::MAX, None) {
             match index {
                 0 => self.choose_file(),
                 1 => self.fullscreen(),
@@ -144,6 +166,7 @@ impl App {
                 _ => (),
             }
         }
+        self.sync_hover();
         self.poll();
     }
 
@@ -313,9 +336,17 @@ impl App {
             .iter()
             .position(|&s| (s - self.view.speed).abs() < 0.01)
             .unwrap_or(3);
-        if let Some(index) = dialog::menu(self.hwnd, &labels, selected) {
+        let anchor = window::layout(self.hwnd, &self.view)
+            .buttons
+            .iter()
+            .find_map(|&(action, rect)| (action == Action::Rate).then_some(rect));
+        if let Some(index) = dialog::menu(self.hwnd, &labels, selected, anchor) {
             self.speed(RATES[index]);
         }
+        if self.view.fullscreen {
+            self.show_controls();
+        }
+        self.sync_hover();
         self.poll();
     }
 
