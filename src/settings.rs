@@ -10,6 +10,309 @@ pub const SEEK_STEPS: [f64; 10] = [1., 2., 3., 4., 5., 10., 15., 20., 30., 60.];
 pub const SPEED_STEPS: [f64; 6] = [0.05, 0.1, 0.2, 0.25, 0.5, 1.0];
 pub const VOLUME_STEPS: [i32; 6] = [1, 2, 5, 10, 15, 20];
 
+// Standard Win32 virtual key codes kept as plain u16 for platform-independent tests.
+pub const VK_BACKSPACE: u16 = 0x08;
+pub const VK_TAB_KEY: u16 = 0x09;
+pub const VK_ENTER: u16 = 0x0D;
+pub const VK_SPACE_KEY: u16 = 0x20;
+pub const VK_PGUP: u16 = 0x21;
+pub const VK_PGDN: u16 = 0x22;
+pub const VK_END_KEY: u16 = 0x23;
+pub const VK_HOME_KEY: u16 = 0x24;
+pub const VK_LEFT_KEY: u16 = 0x25;
+pub const VK_UP_KEY: u16 = 0x26;
+pub const VK_RIGHT_KEY: u16 = 0x27;
+pub const VK_DOWN_KEY: u16 = 0x28;
+pub const VK_INSERT_KEY: u16 = 0x2D;
+pub const VK_DELETE_KEY: u16 = 0x2E;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BindAction {
+    Play,
+    Rewind,
+    Forward,
+    QuickSpeed,
+    SpeedDown,
+    SpeedUp,
+    Trim,
+    MarkIn,
+    MarkOut,
+    Export,
+    Mute,
+    Fullscreen,
+}
+
+impl BindAction {
+    pub const ALL: [Self; 12] = [
+        Self::Play,
+        Self::Rewind,
+        Self::Forward,
+        Self::QuickSpeed,
+        Self::SpeedDown,
+        Self::SpeedUp,
+        Self::Trim,
+        Self::MarkIn,
+        Self::MarkOut,
+        Self::Export,
+        Self::Mute,
+        Self::Fullscreen,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Play => "Play / Pause",
+            Self::Rewind => "Rewind",
+            Self::Forward => "Fast-forward",
+            Self::QuickSpeed => "Quick speed",
+            Self::SpeedDown => "Speed down",
+            Self::SpeedUp => "Speed up",
+            Self::Trim => "Toggle trim",
+            Self::MarkIn => "Mark In",
+            Self::MarkOut => "Mark Out",
+            Self::Export => "Export clip",
+            Self::Mute => "Mute",
+            Self::Fullscreen => "Fullscreen",
+        }
+    }
+
+    pub fn config_key(self) -> &'static str {
+        match self {
+            Self::Play => "key_play",
+            Self::Rewind => "key_rewind",
+            Self::Forward => "key_forward",
+            Self::QuickSpeed => "key_quick_speed",
+            Self::SpeedDown => "key_speed_down",
+            Self::SpeedUp => "key_speed_up",
+            Self::Trim => "key_trim",
+            Self::MarkIn => "key_mark_in",
+            Self::MarkOut => "key_mark_out",
+            Self::Export => "key_export",
+            Self::Mute => "key_mute",
+            Self::Fullscreen => "key_fullscreen",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Keybinds {
+    pub play: u16,
+    pub rewind: u16,
+    pub forward: u16,
+    pub quick_speed: u16,
+    pub speed_down: u16,
+    pub speed_up: u16,
+    pub trim: u16,
+    pub mark_in: u16,
+    pub mark_out: u16,
+    pub export: u16,
+    pub mute: u16,
+    pub fullscreen: u16,
+}
+
+impl Default for Keybinds {
+    fn default() -> Self {
+        Self {
+            play: VK_SPACE_KEY,
+            rewind: VK_LEFT_KEY,
+            forward: VK_RIGHT_KEY,
+            quick_speed: b'G' as u16,
+            speed_down: b'S' as u16,
+            speed_up: b'D' as u16,
+            trim: b'T' as u16,
+            mark_in: b'I' as u16,
+            mark_out: b'O' as u16,
+            export: b'E' as u16,
+            mute: b'M' as u16,
+            fullscreen: b'F' as u16,
+        }
+    }
+}
+
+impl Keybinds {
+    pub fn get(self, action: BindAction) -> u16 {
+        match action {
+            BindAction::Play => self.play,
+            BindAction::Rewind => self.rewind,
+            BindAction::Forward => self.forward,
+            BindAction::QuickSpeed => self.quick_speed,
+            BindAction::SpeedDown => self.speed_down,
+            BindAction::SpeedUp => self.speed_up,
+            BindAction::Trim => self.trim,
+            BindAction::MarkIn => self.mark_in,
+            BindAction::MarkOut => self.mark_out,
+            BindAction::Export => self.export,
+            BindAction::Mute => self.mute,
+            BindAction::Fullscreen => self.fullscreen,
+        }
+    }
+
+    fn set_raw(&mut self, action: BindAction, vk: u16) {
+        match action {
+            BindAction::Play => self.play = vk,
+            BindAction::Rewind => self.rewind = vk,
+            BindAction::Forward => self.forward = vk,
+            BindAction::QuickSpeed => self.quick_speed = vk,
+            BindAction::SpeedDown => self.speed_down = vk,
+            BindAction::SpeedUp => self.speed_up = vk,
+            BindAction::Trim => self.trim = vk,
+            BindAction::MarkIn => self.mark_in = vk,
+            BindAction::MarkOut => self.mark_out = vk,
+            BindAction::Export => self.export = vk,
+            BindAction::Mute => self.mute = vk,
+            BindAction::Fullscreen => self.fullscreen = vk,
+        }
+    }
+
+    /// Assigns `vk` to `action`. If another action already uses `vk`, swaps
+    /// their bindings so no shortcut silently stops working.
+    pub fn rebind(&mut self, action: BindAction, vk: u16) -> bool {
+        if !is_bindable_key(vk) {
+            return false;
+        }
+        let previous = self.get(action);
+        if previous == vk {
+            return true;
+        }
+        for other in BindAction::ALL {
+            if other != action && self.get(other) == vk {
+                self.set_raw(other, previous);
+            }
+        }
+        self.set_raw(action, vk);
+        true
+    }
+
+    pub fn action_for(self, vk: u16) -> Option<BindAction> {
+        BindAction::ALL
+            .into_iter()
+            .find(|&action| self.get(action) == vk)
+    }
+}
+
+pub fn is_bindable_key(vk: u16) -> bool {
+    matches!(
+        vk,
+        0x41..=0x5A // A..=Z
+            | 0x30..=0x39 // 0..=9
+            | 0x70..=0x7B // F1..=F12
+            | VK_BACKSPACE
+            | VK_TAB_KEY
+            | VK_ENTER
+            | VK_SPACE_KEY
+            | VK_PGUP
+            | VK_PGDN
+            | VK_END_KEY
+            | VK_HOME_KEY
+            | VK_LEFT_KEY
+            | VK_UP_KEY
+            | VK_RIGHT_KEY
+            | VK_DOWN_KEY
+            | VK_INSERT_KEY
+            | VK_DELETE_KEY
+            | 0xBA..=0xC0 // ; = , - . / `
+            | 0xDB..=0xDE // [ \ ] '
+    )
+}
+
+pub fn key_config_name(vk: u16) -> Option<String> {
+    if !is_bindable_key(vk) {
+        return None;
+    }
+    let name = match vk {
+        0x41..=0x5A | 0x30..=0x39 => ((vk as u8) as char).to_string(),
+        0x70..=0x7B => format!("F{}", vk - 0x6F),
+        VK_BACKSPACE => "Backspace".into(),
+        VK_TAB_KEY => "Tab".into(),
+        VK_ENTER => "Enter".into(),
+        VK_SPACE_KEY => "Space".into(),
+        VK_PGUP => "PageUp".into(),
+        VK_PGDN => "PageDown".into(),
+        VK_END_KEY => "End".into(),
+        VK_HOME_KEY => "Home".into(),
+        VK_LEFT_KEY => "Left".into(),
+        VK_UP_KEY => "Up".into(),
+        VK_RIGHT_KEY => "Right".into(),
+        VK_DOWN_KEY => "Down".into(),
+        VK_INSERT_KEY => "Insert".into(),
+        VK_DELETE_KEY => "Delete".into(),
+        0xBA => ";".into(),
+        0xBB => "=".into(),
+        0xBC => ",".into(),
+        0xBD => "-".into(),
+        0xBE => ".".into(),
+        0xBF => "/".into(),
+        0xC0 => "`".into(),
+        0xDB => "[".into(),
+        0xDC => "\\".into(),
+        0xDD => "]".into(),
+        0xDE => "'".into(),
+        _ => return None,
+    };
+    Some(name)
+}
+
+pub fn key_display(vk: u16) -> String {
+    match vk {
+        VK_LEFT_KEY => "←".into(),
+        VK_RIGHT_KEY => "→".into(),
+        VK_UP_KEY => "↑".into(),
+        VK_DOWN_KEY => "↓".into(),
+        VK_BACKSPACE => "Bksp".into(),
+        VK_PGUP => "PgUp".into(),
+        VK_PGDN => "PgDn".into(),
+        VK_INSERT_KEY => "Ins".into(),
+        VK_DELETE_KEY => "Del".into(),
+        _ => key_config_name(vk).unwrap_or_else(|| "—".into()),
+    }
+}
+
+pub fn parse_key(text: &str) -> Option<u16> {
+    let t = text.trim();
+    if t.len() == 1 {
+        let ch = t.as_bytes()[0].to_ascii_uppercase();
+        return match ch {
+            b'A'..=b'Z' | b'0'..=b'9' => Some(ch as u16),
+            b';' => Some(0xBA),
+            b'=' => Some(0xBB),
+            b',' => Some(0xBC),
+            b'-' => Some(0xBD),
+            b'.' => Some(0xBE),
+            b'/' => Some(0xBF),
+            b'`' => Some(0xC0),
+            b'[' => Some(0xDB),
+            b'\\' => Some(0xDC),
+            b']' => Some(0xDD),
+            b'\'' => Some(0xDE),
+            _ => None,
+        };
+    }
+    let upper = t.to_ascii_uppercase();
+    if let Some(num) = upper.strip_prefix('F') {
+        if let Ok(n) = num.parse::<u16>() {
+            if (1..=12).contains(&n) {
+                return Some(0x6F + n);
+            }
+        }
+    }
+    match upper.as_str() {
+        "BACKSPACE" | "BKSP" => Some(VK_BACKSPACE),
+        "TAB" => Some(VK_TAB_KEY),
+        "ENTER" | "RETURN" => Some(VK_ENTER),
+        "SPACE" => Some(VK_SPACE_KEY),
+        "PAGEUP" | "PGUP" => Some(VK_PGUP),
+        "PAGEDOWN" | "PGDN" => Some(VK_PGDN),
+        "END" => Some(VK_END_KEY),
+        "HOME" => Some(VK_HOME_KEY),
+        "LEFT" => Some(VK_LEFT_KEY),
+        "UP" => Some(VK_UP_KEY),
+        "RIGHT" => Some(VK_RIGHT_KEY),
+        "DOWN" => Some(VK_DOWN_KEY),
+        "INSERT" | "INS" => Some(VK_INSERT_KEY),
+        "DELETE" | "DEL" => Some(VK_DELETE_KEY),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub seek_step: f64,
@@ -19,6 +322,7 @@ pub struct Settings {
     pub export_mode: Mode,
     pub export_dir: Option<PathBuf>,
     pub hwdec: bool,
+    pub keys: Keybinds,
 }
 
 impl Default for Settings {
@@ -31,6 +335,7 @@ impl Default for Settings {
             export_mode: Mode::Fast,
             export_dir: None,
             hwdec: true,
+            keys: Keybinds::default(),
         }
     }
 }
@@ -177,7 +482,16 @@ impl Settings {
                     "false" | "0" | "no" | "off" => s.hwdec = false,
                     _ => (),
                 },
-                _ => (),
+                other => {
+                    if let Some(action) = BindAction::ALL
+                        .into_iter()
+                        .find(|a| a.config_key() == other)
+                    {
+                        if let Some(vk) = parse_key(value) {
+                            s.keys.rebind(action, vk);
+                        }
+                    }
+                }
             }
         }
         s.clamp()
@@ -193,7 +507,7 @@ impl Settings {
             .as_ref()
             .map(|p| p.to_string_lossy().replace(['\r', '\n'], ""))
             .unwrap_or_default();
-        format!(
+        let mut out = format!(
             "seek_step={}\nquick_speed={}\nspeed_step={}\nvolume_step={}\nexport_mode={}\nexport_dir={}\nhwdec={}\n",
             self.seek_step,
             self.quick_speed,
@@ -202,7 +516,13 @@ impl Settings {
             mode,
             dir,
             self.hwdec,
-        )
+        );
+        for action in BindAction::ALL {
+            if let Some(name) = key_config_name(self.keys.get(action)) {
+                out.push_str(&format!("{}={name}\n", action.config_key()));
+            }
+        }
+        out
     }
 
     pub fn path() -> Option<PathBuf> {
@@ -265,7 +585,9 @@ mod tests {
             export_mode: Mode::Precise,
             export_dir: Some(PathBuf::from(r"C:\Videos\Clips")),
             hwdec: false,
+            keys: Keybinds::default(),
         };
+        s.keys.rebind(BindAction::QuickSpeed, b'Q' as u16);
         let encoded = s.serialize();
         assert_eq!(Settings::parse(&encoded), s);
 
@@ -307,5 +629,22 @@ mod tests {
         assert_eq!(s.adjust_speed(1.2, true), 1.3);
         assert_eq!(s.adjust_speed(0.3, false), 0.25);
         assert_eq!(s.adjust_speed(3.95, true), 4.0);
+    }
+
+    #[test]
+    fn keybind_rebind_swaps_conflicts_and_parses_names() {
+        let mut keys = Keybinds::default();
+        assert_eq!(keys.action_for(b'G' as u16), Some(BindAction::QuickSpeed));
+        // Rebinding QuickSpeed to 'S' swaps with SpeedDown.
+        assert!(keys.rebind(BindAction::QuickSpeed, b'S' as u16));
+        assert_eq!(keys.quick_speed, b'S' as u16);
+        assert_eq!(keys.speed_down, b'G' as u16);
+        // Rejects non-bindable keys like Escape (0x1B) or Shift (0x10).
+        assert!(!keys.rebind(BindAction::Play, 0x1B));
+        assert!(!keys.rebind(BindAction::Play, 0x10));
+        assert_eq!(parse_key("Space"), Some(VK_SPACE_KEY));
+        assert_eq!(parse_key("Left"), Some(VK_LEFT_KEY));
+        assert_eq!(parse_key("f11"), Some(0x7A));
+        assert_eq!(key_display(VK_LEFT_KEY), "←");
     }
 }

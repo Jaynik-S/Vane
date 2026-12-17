@@ -8,7 +8,7 @@ mod window;
 use kite::{
     export::{self, Mode},
     player::{Event, Player, WAKE},
-    settings::Settings,
+    settings::{BindAction, Settings, key_display},
     timeline::{Edge, RATES, Timeline, step_rate},
     ui::{Action, View},
 };
@@ -118,7 +118,10 @@ impl App {
 
     fn export_menu(&mut self) {
         let labels = [
-            "Export clip…   (E)".into(),
+            format!(
+                "Export clip…   ({})",
+                key_display(self.settings.keys.export)
+            ),
             "Fast copy   ·   Keyframes".into(),
             "Precise   ·   MP4".into(),
         ];
@@ -140,16 +143,17 @@ impl App {
     }
 
     fn trim_menu(&mut self) {
+        let keys = self.settings.keys;
         let toggle = if self.view.trim {
-            "Hide trim handles   (T)"
+            format!("Hide trim handles   ({})", key_display(keys.trim))
         } else {
-            "Show trim handles   (T)"
+            format!("Show trim handles   ({})", key_display(keys.trim))
         };
         let labels = [
-            "Mark In here   (I)".into(),
-            "Mark Out here   (O)".into(),
+            format!("Mark In here   ({})", key_display(keys.mark_in)),
+            format!("Mark Out here   ({})", key_display(keys.mark_out)),
             "Reset trim".into(),
-            toggle.into(),
+            toggle,
         ];
         if let Some(index) = dialog::menu(self.hwnd, &labels, usize::MAX, None) {
             match index {
@@ -168,20 +172,19 @@ impl App {
     }
 
     fn player_menu(&mut self) {
+        let keys = self.settings.keys;
         let labels = [
             "Open video…   (Ctrl+O)".into(),
             if self.view.fullscreen {
-                "Exit fullscreen   (F)"
+                format!("Exit fullscreen   ({})", key_display(keys.fullscreen))
             } else {
-                "Fullscreen   (F)"
-            }
-            .into(),
+                format!("Fullscreen   ({})", key_display(keys.fullscreen))
+            },
             if self.view.muted {
-                "Unmute   (M)"
+                format!("Unmute   ({})", key_display(keys.mute))
             } else {
-                "Mute   (M)"
-            }
-            .into(),
+                format!("Mute   ({})", key_display(keys.mute))
+            },
             if self.view.mode == Mode::Fast {
                 "Export mode: Fast copy   ·   Switch to Precise"
             } else {
@@ -194,7 +197,7 @@ impl App {
             match index {
                 0 => self.choose_file(),
                 1 => self.fullscreen(),
-                2 => self.key(VK_M, false),
+                2 => self.send(&["cycle", "mute"]),
                 3 => {
                     let next = if self.view.mode == Mode::Fast {
                         Mode::Precise
@@ -478,16 +481,44 @@ impl App {
         if !self.view.playing_file {
             return;
         }
+        if !ctrl {
+            if let Some(action) = self.settings.keys.action_for(key) {
+                match action {
+                    BindAction::Play if !repeat => self.toggle(),
+                    BindAction::Rewind => {
+                        let step = (-self.settings.seek_step).to_string();
+                        self.send(&["seek", &step, "relative+exact"]);
+                    }
+                    BindAction::Forward => {
+                        let step = self.settings.seek_step.to_string();
+                        self.send(&["seek", &step, "relative+exact"]);
+                    }
+                    BindAction::QuickSpeed if !repeat => {
+                        let rate = self.settings.toggle_quick_speed(self.requested_speed);
+                        self.speed(rate);
+                    }
+                    BindAction::SpeedDown => {
+                        let rate = self.settings.adjust_speed(self.requested_speed, false);
+                        self.speed(rate);
+                    }
+                    BindAction::SpeedUp => {
+                        let rate = self.settings.adjust_speed(self.requested_speed, true);
+                        self.speed(rate);
+                    }
+                    BindAction::Trim if !repeat => self.view.trim = !self.view.trim,
+                    BindAction::MarkIn if !repeat => self.mark(Edge::In, self.view.time.position()),
+                    BindAction::MarkOut if !repeat => {
+                        self.mark(Edge::Out, self.view.time.position())
+                    }
+                    BindAction::Export if !repeat => self.export(),
+                    BindAction::Mute if !repeat => self.send(&["cycle", "mute"]),
+                    BindAction::Fullscreen if !repeat => self.fullscreen(),
+                    _ => (),
+                }
+                return;
+            }
+        }
         match key {
-            VK_SPACE if !repeat => self.toggle(),
-            VK_LEFT => {
-                let step = (-self.settings.seek_step).to_string();
-                self.send(&["seek", &step, "relative+exact"]);
-            }
-            VK_RIGHT => {
-                let step = self.settings.seek_step.to_string();
-                self.send(&["seek", &step, "relative+exact"]);
-            }
             VK_UP | VK_DOWN => {
                 let delta = if key == VK_UP {
                     self.settings.volume_step
@@ -499,25 +530,8 @@ impl App {
                     self.send(&["set", "mute", "no"]);
                 }
             }
-            VK_G if !repeat => {
-                let rate = self.settings.toggle_quick_speed(self.requested_speed);
-                self.speed(rate);
-            }
-            VK_S => {
-                let rate = self.settings.adjust_speed(self.requested_speed, false);
-                self.speed(rate);
-            }
-            VK_D => {
-                let rate = self.settings.adjust_speed(self.requested_speed, true);
-                self.speed(rate);
-            }
-            VK_M if !repeat => self.send(&["cycle", "mute"]),
-            VK_F | VK_F11 if !repeat => self.fullscreen(),
+            VK_F11 if !repeat => self.fullscreen(),
             VK_ESCAPE if self.view.fullscreen => self.fullscreen(),
-            VK_T if !repeat => self.view.trim = !self.view.trim,
-            VK_E if !repeat => self.export(),
-            VK_I if !repeat => self.mark(Edge::In, self.view.time.position()),
-            VK_O if !repeat && !ctrl => self.mark(Edge::Out, self.view.time.position()),
             VK_ESCAPE => self.view.trim = false,
             VK_HOME => self.send(&["seek", "0", "absolute+exact"]),
             VK_OEM_PERIOD => self.send(&["frame-step"]),

@@ -1,8 +1,10 @@
-//! Compact, Sundial-styled floating settings panel.
+//! Compact, Sundial-styled floating settings panel with General and Shortcuts tabs.
 use crate::{canvas::Canvas, dialog, window};
 use kite::{
     export::Mode,
-    settings::{SEEK_STEPS, SPEED_STEPS, Settings, VOLUME_STEPS},
+    settings::{
+        BindAction, Keybinds, SEEK_STEPS, SPEED_STEPS, Settings, VOLUME_STEPS, key_display,
+    },
     timeline::format_speed,
     ui::Rect,
 };
@@ -22,10 +24,15 @@ use windows_sys::{
 };
 
 const WIDTH: f32 = 342.;
-const HEIGHT: f32 = 368.;
+const HEIGHT: f32 = 384.;
 const RIGHT_X: f32 = 204.;
 const RIGHT_W: f32 = 120.;
 const CTRL_H: f32 = 24.;
+const KEY_X: f32 = 236.;
+const KEY_W: f32 = 88.;
+const KEY_H: f32 = 21.;
+const KEY_START_Y: f32 = 50.;
+const KEY_PITCH: f32 = 25.;
 
 const BG: u32 = 0xff1c100b;
 const SILK: [(f32, u32); 3] = [(0.0, 0xff22140d), (0.5, 0xff200e14), (1.0, 0xff32180d)];
@@ -44,6 +51,10 @@ const DISABLED: u32 = 0x55b39e8a;
 
 const PILL_IDLE: u32 = 0x1affd29a;
 const PILL_HOT: u32 = 0x32ffd29a;
+const KEY_BORDER_IDLE: u32 = 0x28ffd29a;
+const KEY_BORDER_HOT: u32 = 0x62ffd29a;
+const RECORDING_BG: u32 = 0x3cff9d47;
+const RECORDING_BORDER: u32 = 0xc8ffd29a;
 const ACTIVE_BG: u32 = 0x30ff9d47;
 const ACTIVE_BORDER: u32 = 0x70ffd29a;
 const SWITCH_OFF: u32 = 0x22fff4d9;
@@ -53,8 +64,16 @@ const SWITCH_KNOB_OFF: u32 = 0xffc7b5a3;
 const GLOW: u32 = 0x44ff9d47;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    General,
+    Shortcuts,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Control {
     Close,
+    TabGeneral,
+    TabShortcuts,
     SeekDown,
     SeekUp,
     QuickDown,
@@ -68,6 +87,7 @@ enum Control {
     FolderPick,
     FolderClear,
     Hwdec,
+    Bind(BindAction),
     Reset,
 }
 
@@ -98,6 +118,16 @@ fn stepper_rects(y: f32) -> (Rect, Rect, Rect) {
     (minus, value, plus)
 }
 
+fn keycap_rect(index: usize) -> Rect {
+    let y = KEY_START_Y + index as f32 * KEY_PITCH + (KEY_PITCH - KEY_H) / 2.;
+    Rect {
+        x: KEY_X,
+        y,
+        w: KEY_W,
+        h: KEY_H,
+    }
+}
+
 fn folder_label(path: &Path) -> String {
     path.file_name()
         .filter(|n| !n.is_empty())
@@ -114,6 +144,8 @@ fn format_seconds(sec: f64) -> String {
 
 struct PanelState<'a> {
     settings: Settings,
+    tab: Tab,
+    recording: Option<BindAction>,
     hover: Option<Control>,
     done: bool,
     picking_folder: bool,
@@ -124,92 +156,119 @@ struct PanelState<'a> {
 impl PanelState<'_> {
     fn targets(&self) -> Vec<(Control, Rect)> {
         use Control::*;
-        let mut out = Vec::with_capacity(16);
+        let mut out = Vec::with_capacity(20);
         out.push((Close, Rect::centered(WIDTH - 22., 23., 24., 24.)));
+        out.push((
+            TabGeneral,
+            Rect {
+                x: 126.,
+                y: 11.,
+                w: 72.,
+                h: 24.,
+            },
+        ));
+        out.push((
+            TabShortcuts,
+            Rect {
+                x: 198.,
+                y: 11.,
+                w: 80.,
+                h: 24.,
+            },
+        ));
 
-        for (i, (down, up)) in [
-            (SeekDown, SeekUp),
-            (QuickDown, QuickUp),
-            (StepDown, StepUp),
-            (VolDown, VolUp),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let (m, _, p) = stepper_rects(row_y(70., i));
-            out.push((down, m));
-            out.push((up, p));
+        match self.tab {
+            Tab::General => {
+                for (i, (down, up)) in [
+                    (SeekDown, SeekUp),
+                    (QuickDown, QuickUp),
+                    (StepDown, StepUp),
+                    (VolDown, VolUp),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let (m, _, p) = stepper_rects(row_y(72., i));
+                    out.push((down, m));
+                    out.push((up, p));
+                }
+
+                let mode_top = row_y(242., 0) + (32. - CTRL_H) / 2.;
+                out.push((
+                    ModeFast,
+                    Rect {
+                        x: RIGHT_X,
+                        y: mode_top,
+                        w: RIGHT_W / 2.,
+                        h: CTRL_H,
+                    },
+                ));
+                out.push((
+                    ModePrecise,
+                    Rect {
+                        x: RIGHT_X + RIGHT_W / 2.,
+                        y: mode_top,
+                        w: RIGHT_W / 2.,
+                        h: CTRL_H,
+                    },
+                ));
+
+                let folder_top = row_y(242., 1) + (32. - CTRL_H) / 2.;
+                if self.settings.export_dir.is_some() {
+                    out.push((
+                        FolderPick,
+                        Rect {
+                            x: RIGHT_X,
+                            y: folder_top,
+                            w: RIGHT_W - 26.,
+                            h: CTRL_H,
+                        },
+                    ));
+                    out.push((
+                        FolderClear,
+                        Rect {
+                            x: RIGHT_X + RIGHT_W - 22.,
+                            y: folder_top,
+                            w: 22.,
+                            h: CTRL_H,
+                        },
+                    ));
+                } else {
+                    out.push((
+                        FolderPick,
+                        Rect {
+                            x: RIGHT_X,
+                            y: folder_top,
+                            w: RIGHT_W,
+                            h: CTRL_H,
+                        },
+                    ));
+                }
+
+                let hw_top = row_y(242., 2) + (32. - 20.) / 2.;
+                out.push((
+                    Hwdec,
+                    Rect {
+                        x: RIGHT_X + RIGHT_W - 38.,
+                        y: hw_top,
+                        w: 38.,
+                        h: 20.,
+                    },
+                ));
+            }
+            Tab::Shortcuts => {
+                for (i, action) in BindAction::ALL.into_iter().enumerate() {
+                    out.push((Bind(action), keycap_rect(i)));
+                }
+            }
         }
-
-        let mode_top = row_y(235., 0) + (32. - CTRL_H) / 2.;
-        out.push((
-            ModeFast,
-            Rect {
-                x: RIGHT_X,
-                y: mode_top,
-                w: RIGHT_W / 2.,
-                h: CTRL_H,
-            },
-        ));
-        out.push((
-            ModePrecise,
-            Rect {
-                x: RIGHT_X + RIGHT_W / 2.,
-                y: mode_top,
-                w: RIGHT_W / 2.,
-                h: CTRL_H,
-            },
-        ));
-
-        let folder_top = row_y(235., 1) + (32. - CTRL_H) / 2.;
-        if self.settings.export_dir.is_some() {
-            out.push((
-                FolderPick,
-                Rect {
-                    x: RIGHT_X,
-                    y: folder_top,
-                    w: RIGHT_W - 26.,
-                    h: CTRL_H,
-                },
-            ));
-            out.push((
-                FolderClear,
-                Rect {
-                    x: RIGHT_X + RIGHT_W - 22.,
-                    y: folder_top,
-                    w: 22.,
-                    h: CTRL_H,
-                },
-            ));
-        } else {
-            out.push((
-                FolderPick,
-                Rect {
-                    x: RIGHT_X,
-                    y: folder_top,
-                    w: RIGHT_W,
-                    h: CTRL_H,
-                },
-            ));
-        }
-
-        let hw_top = row_y(235., 2) + (32. - 20.) / 2.;
-        out.push((
-            Hwdec,
-            Rect {
-                x: RIGHT_X + RIGHT_W - 38.,
-                y: hw_top,
-                w: 38.,
-                h: 20.,
-            },
-        ));
 
         out.push((
             Reset,
             Rect {
                 x: 16.,
-                y: 342.,
-                w: 94.,
+                y: 356.,
+                w: 112.,
                 h: 22.,
             },
         ));
@@ -254,10 +313,335 @@ impl PanelState<'_> {
         c.text(v, value, 13., 600, BRASS);
     }
 
+    fn paint_general(&self, c: &mut Canvas) {
+        use Control::*;
+        let keys = self.settings.keys;
+        c.text_aligned(
+            Rect {
+                x: 18.,
+                y: 54.,
+                w: 140.,
+                h: 16.,
+            },
+            "PLAYBACK",
+            10.,
+            600,
+            SECTION,
+            DT_LEFT,
+        );
+        let seek_hint = format!(
+            "{} / {}",
+            key_display(keys.rewind),
+            key_display(keys.forward)
+        );
+        let quick_hint = key_display(keys.quick_speed);
+        let step_hint = format!(
+            "{} / {}",
+            key_display(keys.speed_down),
+            key_display(keys.speed_up)
+        );
+        for (i, (label, hint)) in [
+            ("Seek step", seek_hint.as_str()),
+            ("Quick speed", quick_hint.as_str()),
+            ("Speed step", step_hint.as_str()),
+            ("Volume step", "↑ / ↓"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = row_y(72., i);
+            c.text_aligned(
+                Rect {
+                    x: 18.,
+                    y,
+                    w: 112.,
+                    h: 32.,
+                },
+                label,
+                13.,
+                500,
+                LABEL,
+                DT_LEFT,
+            );
+            c.text_aligned(
+                Rect {
+                    x: 120.,
+                    y,
+                    w: 72.,
+                    h: 32.,
+                },
+                hint,
+                11.5,
+                500,
+                HINT,
+                DT_RIGHT,
+            );
+        }
+        self.draw_stepper(
+            c,
+            row_y(72., 0),
+            format_seconds(self.settings.seek_step),
+            (SeekDown, SeekUp),
+            (
+                self.settings.seek_step > SEEK_STEPS[0] + 0.001,
+                self.settings.seek_step < *SEEK_STEPS.last().unwrap() - 0.001,
+            ),
+        );
+        self.draw_stepper(
+            c,
+            row_y(72., 1),
+            format_speed(self.settings.quick_speed),
+            (QuickDown, QuickUp),
+            (
+                self.settings.quick_speed > 0.26,
+                self.settings.quick_speed < 3.99,
+            ),
+        );
+        self.draw_stepper(
+            c,
+            row_y(72., 2),
+            format_speed(self.settings.speed_step),
+            (StepDown, StepUp),
+            (
+                self.settings.speed_step > SPEED_STEPS[0] + 0.001,
+                self.settings.speed_step < *SPEED_STEPS.last().unwrap() - 0.001,
+            ),
+        );
+        self.draw_stepper(
+            c,
+            row_y(72., 3),
+            format!("{}%", self.settings.volume_step),
+            (VolDown, VolUp),
+            (
+                self.settings.volume_step > VOLUME_STEPS[0],
+                self.settings.volume_step < *VOLUME_STEPS.last().unwrap(),
+            ),
+        );
+
+        c.line([(14., 214.), (WIDTH - 14., 214.)], 1.0, DIVIDER);
+
+        c.text_aligned(
+            Rect {
+                x: 18.,
+                y: 224.,
+                w: 140.,
+                h: 16.,
+            },
+            "OUTPUT",
+            10.,
+            600,
+            SECTION,
+            DT_LEFT,
+        );
+        for (i, label) in ["Export mode", "Export folder", "Hardware decode"]
+            .into_iter()
+            .enumerate()
+        {
+            let y = row_y(242., i);
+            c.text_aligned(
+                Rect {
+                    x: 18.,
+                    y,
+                    w: 170.,
+                    h: 32.,
+                },
+                label,
+                13.,
+                500,
+                LABEL,
+                DT_LEFT,
+            );
+        }
+
+        let mode_top = row_y(242., 0) + (32. - CTRL_H) / 2.;
+        c.rounded(
+            Rect {
+                x: RIGHT_X,
+                y: mode_top,
+                w: RIGHT_W,
+                h: CTRL_H,
+            },
+            6.,
+            PILL_IDLE,
+        );
+        for (ctrl, mode, x, text) in [
+            (ModeFast, Mode::Fast, RIGHT_X, "Fast"),
+            (
+                ModePrecise,
+                Mode::Precise,
+                RIGHT_X + RIGHT_W / 2.,
+                "Precise",
+            ),
+        ] {
+            let r = Rect {
+                x,
+                y: mode_top,
+                w: RIGHT_W / 2.,
+                h: CTRL_H,
+            };
+            let active = self.settings.export_mode == mode;
+            let hot = self.hover == Some(ctrl);
+            if active {
+                c.rounded(r, 5.5, ACTIVE_BG);
+                c.rounded_stroke(
+                    Rect {
+                        x: r.x + 0.5,
+                        y: r.y + 0.5,
+                        w: r.w - 1.,
+                        h: r.h - 1.,
+                    },
+                    5.5,
+                    1.0,
+                    ACTIVE_BORDER,
+                );
+            } else if hot {
+                c.rounded(r, 5.5, PILL_HOT);
+            }
+            c.text(
+                r,
+                text,
+                12.,
+                if active { 600 } else { 500 },
+                if active {
+                    BRASS
+                } else if hot {
+                    FG
+                } else {
+                    HINT
+                },
+            );
+        }
+
+        let folder_top = row_y(242., 1) + (32. - CTRL_H) / 2.;
+        let has_dir = self.settings.export_dir.is_some();
+        let pick_r = Rect {
+            x: RIGHT_X,
+            y: folder_top,
+            w: if has_dir { RIGHT_W - 26. } else { RIGHT_W },
+            h: CTRL_H,
+        };
+        let pick_hot = self.hover == Some(FolderPick);
+        c.rounded(pick_r, 5.5, if pick_hot { PILL_HOT } else { PILL_IDLE });
+        let dir_text = self
+            .settings
+            .export_dir
+            .as_deref()
+            .map(folder_label)
+            .unwrap_or_else(|| "Same as video".into());
+        c.text(
+            Rect {
+                x: pick_r.x + 6.,
+                y: pick_r.y,
+                w: (pick_r.w - 12.).max(1.),
+                h: pick_r.h,
+            },
+            dir_text,
+            12.,
+            if has_dir { 600 } else { 500 },
+            if pick_hot {
+                BRASS_HOT
+            } else if has_dir {
+                BRASS
+            } else {
+                HINT
+            },
+        );
+        if has_dir {
+            let clr = Rect {
+                x: RIGHT_X + RIGHT_W - 22.,
+                y: folder_top,
+                w: 22.,
+                h: CTRL_H,
+            };
+            let clr_hot = self.hover == Some(FolderClear);
+            c.rounded(clr, 5.5, if clr_hot { PILL_HOT } else { PILL_IDLE });
+            let (x, y) = clr.center();
+            let col = if clr_hot { BRASS_HOT } else { HINT };
+            c.line([(x - 3.4, y - 3.4), (x + 3.4, y + 3.4)], 1.4, col);
+            c.line([(x + 3.4, y - 3.4), (x - 3.4, y + 3.4)], 1.4, col);
+        }
+
+        let hw_top = row_y(242., 2) + (32. - 20.) / 2.;
+        let sw = Rect {
+            x: RIGHT_X + RIGHT_W - 38.,
+            y: hw_top,
+            w: 38.,
+            h: 20.,
+        };
+        let sw_hot = self.hover == Some(Hwdec);
+        if self.settings.hwdec {
+            c.rounded(sw, 10., if sw_hot { SWITCH_ON_HOT } else { SWITCH_ON });
+            c.rounded_stroke(
+                Rect {
+                    x: sw.x + 0.5,
+                    y: sw.y + 0.5,
+                    w: sw.w - 1.,
+                    h: sw.h - 1.,
+                },
+                9.5,
+                1.0,
+                ACTIVE_BORDER,
+            );
+            let kx = sw.x + sw.w - 10.;
+            let ky = sw.y + 10.;
+            c.radial_glow(kx, ky, 11., 11., GLOW);
+            c.circle(kx, ky, 6.5, FG);
+        } else {
+            c.rounded(sw, 10., if sw_hot { PILL_HOT } else { SWITCH_OFF });
+            c.circle(sw.x + 10., sw.y + 10., 6.5, SWITCH_KNOB_OFF);
+        }
+    }
+
+    fn paint_shortcuts(&self, c: &mut Canvas) {
+        for (i, action) in BindAction::ALL.into_iter().enumerate() {
+            let y = KEY_START_Y + i as f32 * KEY_PITCH;
+            c.text_aligned(
+                Rect {
+                    x: 18.,
+                    y,
+                    w: 206.,
+                    h: KEY_PITCH,
+                },
+                action.label(),
+                12.5,
+                500,
+                LABEL,
+                DT_LEFT,
+            );
+            let r = keycap_rect(i);
+            let rec = self.recording == Some(action);
+            let hot = self.hover == Some(Control::Bind(action));
+            let (bg, border, fg) = if rec {
+                (RECORDING_BG, RECORDING_BORDER, BRASS_HOT)
+            } else if hot {
+                (PILL_HOT, KEY_BORDER_HOT, BRASS_HOT)
+            } else {
+                (PILL_IDLE, KEY_BORDER_IDLE, BRASS)
+            };
+            c.rounded(r, 5., bg);
+            c.rounded_stroke(
+                Rect {
+                    x: r.x + 0.5,
+                    y: r.y + 0.5,
+                    w: r.w - 1.,
+                    h: r.h - 1.,
+                },
+                5.,
+                1.0,
+                border,
+            );
+            let text = if rec {
+                "Press key…".into()
+            } else {
+                key_display(self.settings.keys.get(action))
+            };
+            c.text(r, text, if rec { 11.5 } else { 12. }, 600, fg);
+        }
+    }
+
     fn paint(&self, hwnd: HWND) {
         use Control::*;
         Canvas::paint(hwnd, WIDTH, HEIGHT, 0., self.scale, BG, |c| {
-            // Sundial silk backdrop, subtle top sheen, and crisp 1px bronze perimeter.
             c.gradient_rect(
                 Rect {
                     x: 0.,
@@ -290,12 +674,12 @@ impl PanelState<'_> {
                 BORDER,
             );
 
-            // Header.
+            // Header with segmented General / Shortcuts tabs.
             c.text_aligned(
                 Rect {
                     x: 18.,
                     y: 10.,
-                    w: 180.,
+                    w: 100.,
                     h: 26.,
                 },
                 "Settings",
@@ -304,170 +688,27 @@ impl PanelState<'_> {
                 FG,
                 DT_LEFT,
             );
-            let close_r = Rect::centered(WIDTH - 22., 23., 24., 24.);
-            let close_hot = self.hover == Some(Close);
-            if close_hot {
-                c.rounded(close_r, 5., PILL_HOT);
-            }
-            let (cx, cy) = close_r.center();
-            let close_col = if close_hot { BRASS_HOT } else { HINT };
-            c.line([(cx - 4.2, cy - 4.2), (cx + 4.2, cy + 4.2)], 1.5, close_col);
-            c.line([(cx + 4.2, cy - 4.2), (cx - 4.2, cy + 4.2)], 1.5, close_col);
-            c.line([(14., 44.), (WIDTH - 14., 44.)], 1.0, DIVIDER);
-
-            // Section 1: Playback.
-            c.text_aligned(
+            c.rounded(
                 Rect {
-                    x: 18.,
-                    y: 52.,
-                    w: 140.,
-                    h: 16.,
+                    x: 126.,
+                    y: 11.,
+                    w: 152.,
+                    h: 24.,
                 },
-                "PLAYBACK",
-                10.,
-                600,
-                SECTION,
-                DT_LEFT,
+                6.,
+                PILL_IDLE,
             );
-            for (i, (label, hint)) in [
-                ("Seek step", "← / →"),
-                ("Quick speed", "G"),
-                ("Speed step", "S / D"),
-                ("Volume step", "↑ / ↓"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let y = row_y(70., i);
-                c.text_aligned(
-                    Rect {
-                        x: 18.,
-                        y,
-                        w: 112.,
-                        h: 32.,
-                    },
-                    label,
-                    13.,
-                    500,
-                    LABEL,
-                    DT_LEFT,
-                );
-                c.text_aligned(
-                    Rect {
-                        x: 126.,
-                        y,
-                        w: 66.,
-                        h: 32.,
-                    },
-                    hint,
-                    11.5,
-                    500,
-                    HINT,
-                    DT_RIGHT,
-                );
-            }
-            self.draw_stepper(
-                c,
-                row_y(70., 0),
-                format_seconds(self.settings.seek_step),
-                (SeekDown, SeekUp),
-                (
-                    self.settings.seek_step > SEEK_STEPS[0] + 0.001,
-                    self.settings.seek_step < *SEEK_STEPS.last().unwrap() - 0.001,
-                ),
-            );
-            self.draw_stepper(
-                c,
-                row_y(70., 1),
-                format_speed(self.settings.quick_speed),
-                (QuickDown, QuickUp),
-                (
-                    self.settings.quick_speed > 0.26,
-                    self.settings.quick_speed < 3.99,
-                ),
-            );
-            self.draw_stepper(
-                c,
-                row_y(70., 2),
-                format_speed(self.settings.speed_step),
-                (StepDown, StepUp),
-                (
-                    self.settings.speed_step > SPEED_STEPS[0] + 0.001,
-                    self.settings.speed_step < *SPEED_STEPS.last().unwrap() - 0.001,
-                ),
-            );
-            self.draw_stepper(
-                c,
-                row_y(70., 3),
-                format!("{}%", self.settings.volume_step),
-                (VolDown, VolUp),
-                (
-                    self.settings.volume_step > VOLUME_STEPS[0],
-                    self.settings.volume_step < *VOLUME_STEPS.last().unwrap(),
-                ),
-            );
-
-            c.line([(14., 209.), (WIDTH - 14., 209.)], 1.0, DIVIDER);
-
-            // Section 2: Output & Engine.
-            c.text_aligned(
-                Rect {
-                    x: 18.,
-                    y: 217.,
-                    w: 140.,
-                    h: 16.,
-                },
-                "OUTPUT",
-                10.,
-                600,
-                SECTION,
-                DT_LEFT,
-            );
-            for (i, label) in ["Export mode", "Export folder", "Hardware decode"]
-                .into_iter()
-                .enumerate()
-            {
-                let y = row_y(235., i);
-                c.text_aligned(
-                    Rect {
-                        x: 18.,
-                        y,
-                        w: 170.,
-                        h: 32.,
-                    },
-                    label,
-                    13.,
-                    500,
-                    LABEL,
-                    DT_LEFT,
-                );
-            }
-
-            // Segmented export mode toggle.
-            let mode_top = row_y(235., 0) + (32. - CTRL_H) / 2.;
-            let seg = Rect {
-                x: RIGHT_X,
-                y: mode_top,
-                w: RIGHT_W,
-                h: CTRL_H,
-            };
-            c.rounded(seg, 6., PILL_IDLE);
-            for (ctrl, mode, x, text) in [
-                (ModeFast, Mode::Fast, RIGHT_X, "Fast"),
-                (
-                    ModePrecise,
-                    Mode::Precise,
-                    RIGHT_X + RIGHT_W / 2.,
-                    "Precise",
-                ),
+            for (ctrl, tab, x, w, title) in [
+                (TabGeneral, Tab::General, 126., 72., "General"),
+                (TabShortcuts, Tab::Shortcuts, 198., 80., "Shortcuts"),
             ] {
                 let r = Rect {
                     x,
-                    y: mode_top,
-                    w: RIGHT_W / 2.,
-                    h: CTRL_H,
+                    y: 11.,
+                    w,
+                    h: 24.,
                 };
-                let active = self.settings.export_mode == mode;
+                let active = self.tab == tab;
                 let hot = self.hover == Some(ctrl);
                 if active {
                     c.rounded(r, 5.5, ACTIVE_BG);
@@ -487,7 +728,7 @@ impl PanelState<'_> {
                 }
                 c.text(
                     r,
-                    text,
+                    title,
                     12.,
                     if active { 600 } else { 500 },
                     if active {
@@ -500,114 +741,60 @@ impl PanelState<'_> {
                 );
             }
 
-            // Export folder picker + optional clear button.
-            let folder_top = row_y(235., 1) + (32. - CTRL_H) / 2.;
-            let has_dir = self.settings.export_dir.is_some();
-            let pick_r = Rect {
-                x: RIGHT_X,
-                y: folder_top,
-                w: if has_dir { RIGHT_W - 26. } else { RIGHT_W },
-                h: CTRL_H,
-            };
-            let pick_hot = self.hover == Some(FolderPick);
-            c.rounded(pick_r, 5.5, if pick_hot { PILL_HOT } else { PILL_IDLE });
-            let dir_text = self
-                .settings
-                .export_dir
-                .as_deref()
-                .map(folder_label)
-                .unwrap_or_else(|| "Same as video".into());
-            c.text(
-                Rect {
-                    x: pick_r.x + 6.,
-                    y: pick_r.y,
-                    w: (pick_r.w - 12.).max(1.),
-                    h: pick_r.h,
-                },
-                dir_text,
-                12.,
-                if has_dir { 600 } else { 500 },
-                if pick_hot {
-                    BRASS_HOT
-                } else if has_dir {
-                    BRASS
-                } else {
-                    HINT
-                },
-            );
-            if has_dir {
-                let clr = Rect {
-                    x: RIGHT_X + RIGHT_W - 22.,
-                    y: folder_top,
-                    w: 22.,
-                    h: CTRL_H,
-                };
-                let clr_hot = self.hover == Some(FolderClear);
-                c.rounded(clr, 5.5, if clr_hot { PILL_HOT } else { PILL_IDLE });
-                let (x, y) = clr.center();
-                let col = if clr_hot { BRASS_HOT } else { HINT };
-                c.line([(x - 3.4, y - 3.4), (x + 3.4, y + 3.4)], 1.4, col);
-                c.line([(x + 3.4, y - 3.4), (x - 3.4, y + 3.4)], 1.4, col);
+            let close_r = Rect::centered(WIDTH - 22., 23., 24., 24.);
+            let close_hot = self.hover == Some(Close);
+            if close_hot {
+                c.rounded(close_r, 5., PILL_HOT);
             }
+            let (cx, cy) = close_r.center();
+            let close_col = if close_hot { BRASS_HOT } else { HINT };
+            c.line([(cx - 4.2, cy - 4.2), (cx + 4.2, cy + 4.2)], 1.5, close_col);
+            c.line([(cx + 4.2, cy - 4.2), (cx - 4.2, cy + 4.2)], 1.5, close_col);
+            c.line([(14., 44.), (WIDTH - 14., 44.)], 1.0, DIVIDER);
 
-            // Hardware decode pill switch.
-            let hw_top = row_y(235., 2) + (32. - 20.) / 2.;
-            let sw = Rect {
-                x: RIGHT_X + RIGHT_W - 38.,
-                y: hw_top,
-                w: 38.,
-                h: 20.,
-            };
-            let sw_hot = self.hover == Some(Hwdec);
-            if self.settings.hwdec {
-                c.rounded(sw, 10., if sw_hot { SWITCH_ON_HOT } else { SWITCH_ON });
-                c.rounded_stroke(
-                    Rect {
-                        x: sw.x + 0.5,
-                        y: sw.y + 0.5,
-                        w: sw.w - 1.,
-                        h: sw.h - 1.,
-                    },
-                    9.5,
-                    1.0,
-                    ACTIVE_BORDER,
-                );
-                let kx = sw.x + sw.w - 10.;
-                let ky = sw.y + 10.;
-                c.radial_glow(kx, ky, 11., 11., GLOW);
-                c.circle(kx, ky, 6.5, FG);
-            } else {
-                c.rounded(sw, 10., if sw_hot { PILL_HOT } else { SWITCH_OFF });
-                c.circle(sw.x + 10., sw.y + 10., 6.5, SWITCH_KNOB_OFF);
+            match self.tab {
+                Tab::General => self.paint_general(c),
+                Tab::Shortcuts => self.paint_shortcuts(c),
             }
 
             // Footer.
-            c.line([(14., 339.), (WIDTH - 14., 339.)], 1.0, DIVIDER);
+            c.line([(14., 353.), (WIDTH - 14., 353.)], 1.0, DIVIDER);
             let reset_hot = self.hover == Some(Reset);
+            let reset_label = match self.tab {
+                Tab::General => "Reset defaults",
+                Tab::Shortcuts => "Reset shortcuts",
+            };
             c.text_aligned(
                 Rect {
                     x: 18.,
-                    y: 342.,
-                    w: 110.,
+                    y: 356.,
+                    w: 118.,
                     h: 22.,
                 },
-                "Reset defaults",
+                reset_label,
                 11.5,
                 500,
                 if reset_hot { BRASS } else { HINT },
                 DT_LEFT,
             );
+            let (status, status_col) = if self.recording.is_some() {
+                ("Esc cancels", BRASS)
+            } else if self.tab == Tab::Shortcuts {
+                ("Click a key to rebind", FAINT)
+            } else {
+                ("Saved locally", FAINT)
+            };
             c.text_aligned(
                 Rect {
-                    x: 190.,
-                    y: 342.,
-                    w: 134.,
+                    x: 164.,
+                    y: 356.,
+                    w: 160.,
                     h: 22.,
                 },
-                "Saved locally",
+                status,
                 11.,
                 400,
-                FAINT,
+                status_col,
                 DT_RIGHT,
             );
         });
@@ -620,6 +807,16 @@ impl PanelState<'_> {
             Close => {
                 self.done = true;
                 return;
+            }
+            TabGeneral => {
+                self.tab = Tab::General;
+                self.recording = None;
+                changed = false;
+            }
+            TabShortcuts => {
+                self.tab = Tab::Shortcuts;
+                self.recording = None;
+                changed = false;
             }
             SeekDown => self.settings.step_seek(false),
             SeekUp => self.settings.step_seek(true),
@@ -646,13 +843,27 @@ impl PanelState<'_> {
             }
             FolderClear => self.settings.export_dir = None,
             Hwdec => self.settings.hwdec = !self.settings.hwdec,
-            Reset => self.settings = Settings::default(),
+            Bind(action) => {
+                self.recording = if self.recording == Some(action) {
+                    None
+                } else {
+                    Some(action)
+                };
+                changed = false;
+            }
+            Reset => match self.tab {
+                Tab::General => self.settings = Settings::default(),
+                Tab::Shortcuts => {
+                    self.settings.keys = Keybinds::default();
+                    self.recording = None;
+                }
+            },
         }
         if changed {
             (self.on_change)(&self.settings);
-            unsafe {
-                InvalidateRect(hwnd, null(), 0);
-            }
+        }
+        unsafe {
+            InvalidateRect(hwnd, null(), 0);
         }
     }
 }
@@ -701,9 +912,27 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
                 let y = (l >> 16) as i16 as f32 / state.scale;
                 if let Some(ctrl) = state.hit(x, y) {
                     state.click(hwnd, ctrl);
+                } else if state.recording.take().is_some() {
+                    InvalidateRect(hwnd, null(), 0);
                 }
             }
-            WM_KEYDOWN if w as u16 == VK_ESCAPE => state.done = true,
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                let vk = w as u16;
+                if let Some(action) = state.recording {
+                    if vk == VK_ESCAPE {
+                        state.recording = None;
+                        InvalidateRect(hwnd, null(), 0);
+                    } else if state.settings.keys.rebind(action, vk) {
+                        state.recording = None;
+                        (state.on_change)(&state.settings);
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                    return 0;
+                }
+                if vk == VK_ESCAPE {
+                    state.done = true;
+                }
+            }
             WM_ACTIVATE if (w & 0xffff) as u32 == WA_INACTIVE && !state.picking_folder => {
                 state.done = true;
             }
@@ -823,6 +1052,8 @@ pub fn show(
 
         let mut state = PanelState {
             settings: initial,
+            tab: Tab::General,
+            recording: None,
             hover: None,
             done: false,
             picking_folder: false,
