@@ -8,10 +8,14 @@ mod window;
 use std::{
     path::PathBuf,
     ptr::null_mut,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use vane::{
-    export::{self, Mode},
+    export::{self, Mode, Outcome},
     player::{Event, Player, WAKE},
     settings::{BindAction, Settings, key_display},
     timeline::{Edge, RATES, Timeline, step_rate},
@@ -36,6 +40,11 @@ struct DragState {
     last_seek: Option<Instant>,
 }
 
+enum ExportEvent {
+    Progress(u8),
+    Done(Result<Outcome, String>),
+}
+
 struct App {
     hwnd: HWND,
     video: HWND,
@@ -46,7 +55,8 @@ struct App {
     view: View,
     file: Option<PathBuf>,
     drag: Option<DragState>,
-    export_result: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    export_rx: Option<std::sync::mpsc::Receiver<ExportEvent>>,
+    export_cancel: Option<Arc<AtomicBool>>,
     close_after_export: bool,
     placement: WINDOWPLACEMENT,
     hidden_cursor: POINT,
@@ -129,11 +139,16 @@ impl App {
     }
 
     fn export_menu(&mut self) {
-        let labels = [
+        let first = if self.view.exporting {
+            "Cancel export".into()
+        } else {
             format!(
                 "Export clip…   ({})",
                 key_display(self.settings.keys.export)
-            ),
+            )
+        };
+        let labels = [
+            first,
             "Fast copy   ·   Keyframes".into(),
             "Precise   ·   MP4".into(),
         ];
@@ -144,7 +159,13 @@ impl App {
         };
         if let Some(index) = dialog::menu(self.hwnd, &labels, current, None) {
             match index {
-                0 => self.export(),
+                0 => {
+                    if self.view.exporting {
+                        self.cancel_export();
+                    } else {
+                        self.export();
+                    }
+                }
                 1 => self.set_export_mode(Mode::Fast),
                 2 => self.set_export_mode(Mode::Precise),
                 _ => (),
@@ -349,61 +370,122 @@ impl App {
             }
         };
         let (tx, rx) = std::sync::mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
         let hwnd = self.hwnd as usize;
         self.view.exporting = true;
-        self.view.notice = Some("Exporting…".into());
-        self.export_result = Some(rx);
+        self.view.export_progress = Some(0);
+        self.view.notice = Some("Exporting 0%…".into());
+        self.export_rx = Some(rx);
+        self.export_cancel = Some(cancel);
         std::thread::spawn(move || {
-            let result = export::run(&input, time, mode, &dest);
-            let _ = tx.send(result);
+            let tx_progress = tx.clone();
+            let result =
+                export::run_with_progress(&input, time, mode, &dest, &worker_cancel, move |pct| {
+                    let _ = tx_progress.send(ExportEvent::Progress(pct));
+                    unsafe {
+                        PostMessageW(hwnd as HWND, WAKE, 0, 0);
+                    }
+                });
+            let _ = tx.send(ExportEvent::Done(result));
             unsafe {
                 PostMessageW(hwnd as HWND, WAKE, 0, 0);
             }
         });
     }
 
-    fn check_export(&mut self) {
-        let Some(rx) = &self.export_result else {
-            return;
-        };
-        let result = match rx.try_recv() {
-            Ok(r) => r,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Err(_) => Err("Export worker stopped.".into()),
-        };
-        self.export_result = None;
-        self.view.exporting = false;
-        match result {
-            Ok(()) => {
-                self.view.notice = Some("Clip saved".into());
-                unsafe {
-                    SetTimer(self.hwnd, 1, 3500, None);
-                }
-            }
-            Err(e) => {
-                self.view.notice = None;
-                unsafe {
-                    MessageBoxW(
-                        self.hwnd,
-                        wide(&e).as_ptr(),
-                        w!("Could not export clip"),
-                        MB_ICONERROR,
-                    );
-                }
-                self.poll();
-            }
+    fn cancel_export(&mut self) {
+        if let Some(cancel) = &self.export_cancel {
+            cancel.store(true, Ordering::Relaxed);
+            self.view.notice = Some("Cancelling export…".into());
         }
-        if self.close_after_export {
-            self.close();
+    }
+
+    fn check_export(&mut self) {
+        loop {
+            let event = match self.export_rx.as_ref().map(|rx| rx.try_recv()) {
+                None | Some(Err(std::sync::mpsc::TryRecvError::Empty)) => break,
+                Some(Ok(ev)) => ev,
+                Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                    ExportEvent::Done(Err("Export worker stopped.".into()))
+                }
+            };
+            match event {
+                ExportEvent::Progress(pct) => {
+                    let cancelling = self
+                        .export_cancel
+                        .as_ref()
+                        .is_some_and(|c| c.load(Ordering::Relaxed));
+                    if !cancelling {
+                        self.view.export_progress = Some(pct);
+                        self.view.notice = Some(format!("Exporting {pct}%…"));
+                    }
+                }
+                ExportEvent::Done(result) => {
+                    self.export_rx = None;
+                    self.export_cancel = None;
+                    self.view.exporting = false;
+                    self.view.export_progress = None;
+                    match result {
+                        Ok(Outcome::Saved) => {
+                            self.view.notice = Some("Clip saved".into());
+                            unsafe {
+                                SetTimer(self.hwnd, 1, 3500, None);
+                            }
+                        }
+                        Ok(Outcome::Cancelled) => {
+                            if !self.close_after_export {
+                                self.view.notice = Some("Export cancelled".into());
+                                unsafe {
+                                    SetTimer(self.hwnd, 1, 2500, None);
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            self.view.notice = None;
+                            unsafe {
+                                MessageBoxW(
+                                    self.hwnd,
+                                    wide(&e).as_ptr(),
+                                    w!("Could not export clip"),
+                                    MB_ICONERROR,
+                                );
+                            }
+                            self.poll();
+                        }
+                    }
+                    if self.close_after_export {
+                        self.close();
+                    }
+                    break;
+                }
+            }
         }
     }
 
     fn close(&mut self) {
         if self.view.exporting {
-            self.close_after_export = true;
-            self.send(&["set", "pause", "yes"]);
-            self.view.notice = Some("Closing after export…".into());
-            return;
+            if self.close_after_export {
+                return;
+            }
+            let choice = unsafe {
+                MessageBoxW(
+                    self.hwnd,
+                    wide("An export is in progress. Cancel the export and close Vane?").as_ptr(),
+                    w!("Export in progress"),
+                    MB_YESNO | MB_ICONWARNING,
+                )
+            };
+            self.poll();
+            if choice != IDYES {
+                return;
+            }
+            if self.view.exporting {
+                self.close_after_export = true;
+                self.send(&["set", "pause", "yes"]);
+                self.cancel_export();
+                return;
+            }
         }
         self.closing = true;
         if self.player.is_some() {
@@ -707,7 +789,11 @@ impl App {
         while let Some(ev) = self.player.as_mut().and_then(Player::poll) {
             let v = &mut self.view;
             match ev {
-                Event::Loaded => v.notice = None,
+                Event::Loaded => {
+                    if !v.exporting {
+                        v.notice = None;
+                    }
+                }
                 Event::Shutdown => {
                     self.player = None;
                     unsafe {
@@ -757,7 +843,7 @@ impl App {
                 }
                 if matches!(
                     self.view.notice.as_deref(),
-                    Some("Clip saved" | "Looping selection" | "Loop off")
+                    Some("Clip saved" | "Export cancelled" | "Looping selection" | "Loop off")
                 ) {
                     self.view.notice = None;
                 }
@@ -891,7 +977,8 @@ fn main() {
             view,
             file: None,
             drag: None,
-            export_result: None,
+            export_rx: None,
+            export_cancel: None,
             close_after_export: false,
             placement: WINDOWPLACEMENT::default(),
             hidden_cursor: POINT::default(),

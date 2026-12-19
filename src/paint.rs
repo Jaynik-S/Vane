@@ -356,7 +356,7 @@ fn transport(c: &mut Canvas, v: &View, p: &Layout) {
                 }
             }
             Export => {
-                if hot && !v.exporting {
+                if hot {
                     c.radial_glow(x, y, 20., 20., HOVER_GLOW);
                 }
                 let col = if v.exporting {
@@ -382,6 +382,16 @@ fn transport(c: &mut Canvas, v: &View, p: &Layout) {
                     1.75,
                     col,
                 );
+                if v.exporting {
+                    let bar_w = 20.;
+                    let bar_y = y + 16.;
+                    let bar_x = x - bar_w / 2.;
+                    c.line([(bar_x, bar_y), (bar_x + bar_w, bar_y)], 2.0, TRACK_IDLE);
+                    let fill_w = bar_w * (v.export_progress.unwrap_or(0) as f32 / 100.0);
+                    if fill_w > 0.25 {
+                        c.line([(bar_x, bar_y), (bar_x + fill_w, bar_y)], 2.0, BRASS);
+                    }
+                }
             }
             Settings => {
                 if hot {
