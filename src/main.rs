@@ -290,27 +290,28 @@ impl App {
         if time.duration() <= 0. {
             return;
         }
-        let stem = input.file_stem().unwrap_or_default().to_string_lossy();
         let ext = mode.extension(&input);
-        let name = format!("{stem} - clip.{ext}");
-        let result = dialog::choose(
-            self.hwnd,
-            Some((&name, &ext)),
-            self.settings.export_dir.as_deref(),
-        );
+        let initial_dir = self
+            .settings
+            .export_dir
+            .as_deref()
+            .filter(|p| p.is_dir())
+            .or_else(|| input.parent());
+        let name = export::suggested_name(&input, mode, initial_dir);
+        let result = dialog::choose(self.hwnd, Some((&name, &ext)), initial_dir);
         self.poll();
         let dest = match result {
             Ok(Some(dest)) => dest,
             Ok(None) => return,
             Err(e) => {
-                self.view.notice = Some(e);
+                self.set_transient_notice(e, 3500);
                 return;
             }
         };
         let (tx, rx) = std::sync::mpsc::channel();
         let hwnd = self.hwnd as usize;
         self.view.exporting = true;
-        self.view.notice = Some("Exporting…".into());
+        self.set_persistent_notice("Exporting…");
         self.export_result = Some(rx);
         std::thread::spawn(move || {
             let result = export::run(&input, time, mode, &dest);
@@ -408,17 +409,21 @@ impl App {
     }
 
     fn choose_file(&mut self) {
-        let result = dialog::choose(self.hwnd, None, None);
+        let initial_dir = self.file.as_deref().and_then(std::path::Path::parent);
+        let result = dialog::choose(self.hwnd, None, initial_dir);
         // Native dialogs run a nested message pump which can consume WAKE.
         self.poll();
-        match result {
-            Ok(Some(path)) => {
-                if let Err(e) = self.open(path) {
-                    self.view.notice = Some(e);
-                }
+        let err = match result {
+            Ok(Some(path)) => self.open(path).err(),
+            Err(e) => Some(e),
+            Ok(None) => None,
+        };
+        if let Some(e) = err {
+            if self.view.playing_file {
+                self.set_transient_notice(e, 3500);
+            } else {
+                self.set_persistent_notice(e);
             }
-            Err(e) => self.view.notice = Some(e),
-            _ => (),
         }
     }
 

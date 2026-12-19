@@ -852,7 +852,13 @@ impl PanelState<'_> {
                 changed = false;
             }
             Reset => match self.tab {
-                Tab::General => self.settings = Settings::default(),
+                Tab::General => {
+                    let keys = self.settings.keys;
+                    self.settings = Settings {
+                        keys,
+                        ..Settings::default()
+                    };
+                }
                 Tab::Shortcuts => {
                     self.settings.keys = Keybinds::default();
                     self.recording = None;

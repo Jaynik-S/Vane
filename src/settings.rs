@@ -189,35 +189,48 @@ impl Keybinds {
     }
 }
 
-pub fn is_bindable_key(vk: u16) -> bool {
+pub fn is_reserved_key(vk: u16) -> bool {
     matches!(
         vk,
-        0x41..=0x5A // A..=Z
-            | 0x30..=0x39 // 0..=9
-            | 0x70..=0x7B // F1..=F12
-            | VK_BACKSPACE
-            | VK_TAB_KEY
-            | VK_ENTER
-            | VK_SPACE_KEY
-            | VK_PGUP
-            | VK_PGDN
-            | VK_END_KEY
-            | VK_HOME_KEY
-            | VK_LEFT_KEY
-            | VK_UP_KEY
-            | VK_RIGHT_KEY
+        VK_UP_KEY
             | VK_DOWN_KEY
-            | VK_INSERT_KEY
-            | VK_DELETE_KEY
-            | 0xBA..=0xC0 // ; = , - . / `
-            | 0xDB..=0xDE // [ \ ] '
+            | VK_HOME_KEY
+            | 0x30 // 0
+            | 0x7A // F11
+            | 0xBB // =
+            | 0xBC // ,
+            | 0xBD // -
+            | 0xBE // .
     )
 }
 
-pub fn key_config_name(vk: u16) -> Option<String> {
-    if !is_bindable_key(vk) {
-        return None;
-    }
+pub fn is_bindable_key(vk: u16) -> bool {
+    !is_reserved_key(vk)
+        && matches!(
+            vk,
+            0x41..=0x5A // A..=Z
+                | 0x30..=0x39 // 0..=9
+                | 0x70..=0x7B // F1..=F12
+                | VK_BACKSPACE
+                | VK_TAB_KEY
+                | VK_ENTER
+                | VK_SPACE_KEY
+                | VK_PGUP
+                | VK_PGDN
+                | VK_END_KEY
+                | VK_HOME_KEY
+                | VK_LEFT_KEY
+                | VK_UP_KEY
+                | VK_RIGHT_KEY
+                | VK_DOWN_KEY
+                | VK_INSERT_KEY
+                | VK_DELETE_KEY
+                | 0xBA..=0xC0 // ; = , - . / `
+                | 0xDB..=0xDE // [ \ ] '
+        )
+}
+
+fn key_name(vk: u16) -> Option<String> {
     let name = match vk {
         0x41..=0x5A | 0x30..=0x39 => ((vk as u8) as char).to_string(),
         0x70..=0x7B => format!("F{}", vk - 0x6F),
@@ -251,6 +264,13 @@ pub fn key_config_name(vk: u16) -> Option<String> {
     Some(name)
 }
 
+pub fn key_config_name(vk: u16) -> Option<String> {
+    if !is_bindable_key(vk) {
+        return None;
+    }
+    key_name(vk)
+}
+
 pub fn key_display(vk: u16) -> String {
     match vk {
         VK_LEFT_KEY => "←".into(),
@@ -262,7 +282,7 @@ pub fn key_display(vk: u16) -> String {
         VK_PGDN => "PgDn".into(),
         VK_INSERT_KEY => "Ins".into(),
         VK_DELETE_KEY => "Del".into(),
-        _ => key_config_name(vk).unwrap_or_else(|| "—".into()),
+        _ => key_name(vk).unwrap_or_else(|| "—".into()),
     }
 }
 
@@ -662,5 +682,61 @@ mod tests {
         assert_eq!(parse_key("Left"), Some(VK_LEFT_KEY));
         assert_eq!(parse_key("f11"), Some(0x7A));
         assert_eq!(key_display(VK_LEFT_KEY), "←");
+    }
+
+    #[test]
+    fn reserved_keys_cannot_be_bound_and_adjacent_keys_remain_bindable() {
+        let reserved = [
+            (VK_UP_KEY, "↑"),
+            (VK_DOWN_KEY, "↓"),
+            (0xBC, ","),
+            (0xBE, "."),
+            (VK_HOME_KEY, "Home"),
+            (0x30, "0"),
+            (0xBD, "-"),
+            (0xBB, "="),
+            (0x7A, "F11"),
+        ];
+        let mut keys = Keybinds::default();
+        for (vk, display) in reserved {
+            assert!(is_reserved_key(vk), "expected 0x{vk:02X} to be reserved");
+            assert!(
+                !is_bindable_key(vk),
+                "expected 0x{vk:02X} not to be bindable"
+            );
+            assert!(
+                !keys.rebind(BindAction::Play, vk),
+                "expected rebind to reject 0x{vk:02X}"
+            );
+            assert_eq!(key_display(vk), display);
+        }
+        assert_eq!(keys, Keybinds::default());
+
+        let parsed = Settings::parse(
+            "key_play=Up\nkey_mute=F11\nkey_trim=,\nkey_export=.\nkey_rewind=Home\nkey_forward=0\nkey_speed_down=-\nkey_speed_up==\nkey_fullscreen=Down\n",
+        );
+        assert_eq!(parsed.keys, Keybinds::default());
+
+        let adjacent = [
+            0x31,         // 1
+            0x39,         // 9
+            0x79,         // F10
+            0x7B,         // F12
+            0xBA,         // ;
+            0xBF,         // /
+            VK_END_KEY,   // End
+            VK_LEFT_KEY,  // Left
+            VK_RIGHT_KEY, // Right
+        ];
+        for vk in adjacent {
+            assert!(
+                !is_reserved_key(vk),
+                "expected 0x{vk:02X} not to be reserved"
+            );
+            assert!(is_bindable_key(vk), "expected 0x{vk:02X} to be bindable");
+            let mut k = Keybinds::default();
+            assert!(k.rebind(BindAction::Mute, vk));
+            assert_eq!(k.mute, vk);
+        }
     }
 }
