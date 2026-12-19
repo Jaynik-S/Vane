@@ -1,10 +1,13 @@
 //! Sundial S1 styling on the L1 Inline single-row layout.
 use crate::canvas::Canvas;
 use vane::{
-    timeline::{Edge, clock, format_speed},
+    timeline::{Edge, clock, format_speed, format_trim_summary},
     ui::{Action::*, Layout, Rect, View},
 };
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::{
+    Foundation::HWND,
+    Graphics::Gdi::{DT_LEFT, DT_RIGHT},
+};
 
 // Sundial palette (matched to Codex round-02 S1 Sundial).
 const BG_FALLBACK: u32 = 0xff19100c;
@@ -268,27 +271,50 @@ fn transport(c: &mut Canvas, v: &View, p: &Layout) {
     c.circle_stroke(play_x, y, r, 1.1, PLAYHEAD_RIM);
     c.circle(play_x - 1.5, y - 1.4, 2.2, GLINT);
 
-    // Elapsed timestamp.
-    c.text(p.clock, clock(time.position(), false), 15., 600, FG);
+    // Elapsed / total duration readout.
+    if time.duration() > 0. {
+        let split = (p.clock.w - 12.) / 2.;
+        let left = Rect {
+            x: p.clock.x,
+            y: p.clock.y,
+            w: split,
+            h: p.clock.h,
+        };
+        let right = Rect {
+            x: p.clock.x + split,
+            y: p.clock.y,
+            w: p.clock.w - split,
+            h: p.clock.h,
+        };
+        c.text_aligned(left, clock(time.position(), false), 13.5, 600, FG, DT_RIGHT);
+        c.text_aligned(
+            right,
+            format!(" / {}", clock(time.duration(), false)),
+            13.5,
+            500,
+            MUTED,
+            DT_LEFT,
+        );
+    } else {
+        c.text(p.clock, clock(time.position(), false), 14., 600, FG);
+    }
 
-    // Subtle contextual readout in the upper breathing space (only while hovering
-    // a trim handle or showing a transient status notice).
-    if let Some(Handle(edge)) = v.hover {
-        if v.trim {
-            let (hx, t) = if edge == Edge::In {
-                (in_x, time.start())
-            } else {
-                (out_x, time.end())
-            };
-            let cx = hx.clamp(rail.x + 32., (rail.x + rail.w - 32.).max(rail.x + 32.));
-            c.text(
-                Rect::centered(cx, p.top + 12., 76., 18.),
-                clock(t, true),
-                11.5,
-                600,
-                BRASS,
-            );
-        }
+    // Subtle contextual readout in the upper breathing space:
+    // hovered trim handle > transient notice > active trim range summary.
+    if let (true, Some(Handle(edge))) = (v.trim, v.hover) {
+        let (hx, t) = if edge == Edge::In {
+            (in_x, time.start())
+        } else {
+            (out_x, time.end())
+        };
+        let cx = hx.clamp(rail.x + 32., (rail.x + rail.w - 32.).max(rail.x + 32.));
+        c.text(
+            Rect::centered(cx, p.top + 12., 76., 18.),
+            clock(t, true),
+            11.5,
+            600,
+            BRASS,
+        );
     } else if let Some(note) = &v.notice {
         c.text(
             Rect::centered(w / 2., p.top + 12., (w - 80.).max(60.), 18.),
@@ -296,6 +322,14 @@ fn transport(c: &mut Canvas, v: &View, p: &Layout) {
             11.5,
             500,
             BRASS,
+        );
+    } else if v.trim && time.duration() > 0. {
+        c.text(
+            Rect::centered(w / 2., p.top + 12., (w - 80.).max(60.), 18.),
+            format_trim_summary(time),
+            11.5,
+            500,
+            MUTED,
         );
     }
 
