@@ -1,9 +1,13 @@
 //! Compact, Sundial-styled floating settings panel with General and Shortcuts tabs.
-use crate::{canvas::Canvas, dialog, window};
+use crate::{
+    canvas::Canvas,
+    dialog,
+    popup::{self, BG, BRASS, FG},
+    window,
+};
 use std::{
     path::Path,
     ptr::{null, null_mut},
-    sync::OnceLock,
 };
 use vane::{
     export::Mode,
@@ -13,14 +17,10 @@ use vane::{
     timeline::format_speed,
     ui::Rect,
 };
-use windows_sys::{
-    Win32::{
-        Foundation::*,
-        Graphics::{Dwm::*, Gdi::*},
-        System::LibraryLoader::GetModuleHandleW,
-        UI::{Controls::WM_MOUSELEAVE, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
-    },
-    core::w,
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    UI::{Controls::WM_MOUSELEAVE, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
 const WIDTH: f32 = 342.;
@@ -34,18 +34,12 @@ const KEY_H: f32 = 21.;
 const KEY_START_Y: f32 = 50.;
 const KEY_PITCH: f32 = 25.;
 
-const BG: u32 = 0xff1c100b;
-const SILK: [(f32, u32); 3] = [(0.0, 0xff22140d), (0.5, 0xff200e14), (1.0, 0xff32180d)];
-const SHEEN: [(f32, u32); 2] = [(0.0, 0x18ffd29a), (1.0, 0x00ffd29a)];
-const BORDER: u32 = 0x48ffd29a;
 const DIVIDER: u32 = 0x20ffd29a;
 
-const FG: u32 = 0xfffff7e8;
 const LABEL: u32 = 0xfff0e4d4;
 const SECTION: u32 = 0xffa88d73;
 const HINT: u32 = 0xff9b846f;
 const FAINT: u32 = 0xff7c6756;
-const BRASS: u32 = 0xffffd29a;
 const BRASS_HOT: u32 = 0xffffebb8;
 const DISABLED: u32 = 0x55b39e8a;
 
@@ -642,37 +636,7 @@ impl PanelState<'_> {
     fn paint(&self, hwnd: HWND) {
         use Control::*;
         Canvas::paint(hwnd, WIDTH, HEIGHT, 0., self.scale, BG, |c| {
-            c.gradient_rect(
-                Rect {
-                    x: 0.,
-                    y: 0.,
-                    w: WIDTH,
-                    h: HEIGHT,
-                },
-                false,
-                &SILK,
-            );
-            c.gradient_rect(
-                Rect {
-                    x: 0.,
-                    y: 0.,
-                    w: WIDTH,
-                    h: 22.,
-                },
-                true,
-                &SHEEN,
-            );
-            c.rounded_stroke(
-                Rect {
-                    x: 0.5,
-                    y: 0.5,
-                    w: WIDTH - 1.,
-                    h: HEIGHT - 1.,
-                },
-                7.5,
-                1.0,
-                BORDER,
-            );
+            popup::paint_surface(c, WIDTH, HEIGHT, 22.);
 
             // Header with segmented General / Shortcuts tabs.
             c.text_aligned(
@@ -868,94 +832,83 @@ impl PanelState<'_> {
     }
 }
 
-unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    unsafe {
-        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PanelState<'_>;
-        if ptr.is_null() {
-            return DefWindowProcW(hwnd, msg, w, l);
-        }
-        let state = &mut *ptr;
-        match msg {
-            WM_ERASEBKGND => return 1,
-            WM_PAINT => state.paint(hwnd),
-            WM_SETCURSOR if l as u16 == HTCLIENT as u16 => {
-                let icon = if state.hover.is_some() {
-                    IDC_HAND
-                } else {
-                    IDC_ARROW
-                };
-                SetCursor(LoadCursorW(null_mut(), icon));
-                return 1;
-            }
-            WM_MOUSEMOVE => {
-                let x = l as i16 as f32 / state.scale;
-                let y = (l >> 16) as i16 as f32 / state.scale;
-                let hit = state.hit(x, y);
-                if hit != state.hover {
-                    state.hover = hit;
-                    InvalidateRect(hwnd, null(), 0);
+impl popup::PopupHandler for PanelState<'_> {
+    fn is_done(&self) -> bool {
+        self.done
+    }
+
+    fn dismiss(&mut self) {
+        self.done = true;
+    }
+
+    fn allow_outside_dismiss(&self) -> bool {
+        !self.picking_folder
+    }
+
+    fn handle_message(&mut self, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
+        unsafe {
+            match msg {
+                WM_PAINT => self.paint(hwnd),
+                WM_SETCURSOR if l as u16 == HTCLIENT as u16 => {
+                    let icon = if self.hover.is_some() {
+                        IDC_HAND
+                    } else {
+                        IDC_ARROW
+                    };
+                    SetCursor(LoadCursorW(null_mut(), icon));
+                    return Some(1);
                 }
-                TrackMouseEvent(&mut TRACKMOUSEEVENT {
-                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_LEAVE,
-                    hwndTrack: hwnd,
-                    dwHoverTime: 0,
-                });
-            }
-            WM_MOUSELEAVE => {
-                if state.hover.take().is_some() {
-                    InvalidateRect(hwnd, null(), 0);
-                }
-            }
-            WM_LBUTTONDOWN => {
-                let x = l as i16 as f32 / state.scale;
-                let y = (l >> 16) as i16 as f32 / state.scale;
-                if let Some(ctrl) = state.hit(x, y) {
-                    state.click(hwnd, ctrl);
-                } else if state.recording.take().is_some() {
-                    InvalidateRect(hwnd, null(), 0);
-                }
-            }
-            WM_KEYDOWN | WM_SYSKEYDOWN => {
-                let vk = w as u16;
-                if let Some(action) = state.recording {
-                    if vk == VK_ESCAPE {
-                        state.recording = None;
-                        InvalidateRect(hwnd, null(), 0);
-                    } else if state.settings.keys.rebind(action, vk) {
-                        state.recording = None;
-                        (state.on_change)(&state.settings);
+                WM_MOUSEMOVE => {
+                    let x = l as i16 as f32 / self.scale;
+                    let y = (l >> 16) as i16 as f32 / self.scale;
+                    let hit = self.hit(x, y);
+                    if hit != self.hover {
+                        self.hover = hit;
                         InvalidateRect(hwnd, null(), 0);
                     }
-                    return 0;
+                    TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    });
                 }
-                if vk == VK_ESCAPE {
-                    state.done = true;
+                WM_MOUSELEAVE => {
+                    if self.hover.take().is_some() {
+                        InvalidateRect(hwnd, null(), 0);
+                    }
                 }
+                WM_LBUTTONDOWN => {
+                    let x = l as i16 as f32 / self.scale;
+                    let y = (l >> 16) as i16 as f32 / self.scale;
+                    if let Some(ctrl) = self.hit(x, y) {
+                        self.click(hwnd, ctrl);
+                    } else if self.recording.take().is_some() {
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                }
+                WM_KEYDOWN | WM_SYSKEYDOWN => {
+                    let vk = w as u16;
+                    if let Some(action) = self.recording {
+                        if vk == VK_ESCAPE {
+                            self.recording = None;
+                            InvalidateRect(hwnd, null(), 0);
+                        } else if self.settings.keys.rebind(action, vk) {
+                            self.recording = None;
+                            (self.on_change)(&self.settings);
+                            InvalidateRect(hwnd, null(), 0);
+                        }
+                        return Some(0);
+                    }
+                    if vk == VK_ESCAPE {
+                        self.done = true;
+                    }
+                }
+                _ => return None,
             }
-            WM_ACTIVATE if (w & 0xffff) as u32 == WA_INACTIVE && !state.picking_folder => {
-                state.done = true;
-            }
-            WM_CANCELMODE | WM_KILLFOCUS if !state.picking_folder => state.done = true,
-            _ => return DefWindowProcW(hwnd, msg, w, l),
+            Some(0)
         }
-        0
     }
-}
-
-fn ensure_panel_class() -> bool {
-    static REGISTERED: OnceLock<bool> = OnceLock::new();
-    *REGISTERED.get_or_init(|| unsafe {
-        let instance = GetModuleHandleW(null());
-        let class = WNDCLASSW {
-            lpfnWndProc: Some(panel_proc),
-            hInstance: instance,
-            lpszClassName: w!("Vane.SettingsPanel"),
-            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            ..Default::default()
-        };
-        RegisterClassW(&class) != 0
-    })
 }
 
 pub fn show(
@@ -964,17 +917,14 @@ pub fn show(
     anchor: Option<Rect>,
     on_change: &mut dyn FnMut(&Settings),
 ) {
-    if !ensure_panel_class() {
-        return;
-    }
     let scale = window::scale(hwnd);
     let pw = (WIDTH * scale).round() as i32;
     let ph = (HEIGHT * scale).round() as i32;
 
-    unsafe {
+    let (x, y, ref_pt) = unsafe {
         let mut client = RECT::default();
         GetClientRect(hwnd, &mut client);
-        let (mut x, mut y, ref_pt) = if let Some(rect) = anchor {
+        if let Some(rect) = anchor {
             let mut right_edge = POINT {
                 x: ((rect.x + rect.w) * scale).round() as i32,
                 y: (rect.y * scale).round() as i32,
@@ -989,122 +939,20 @@ pub fn show(
             };
             ClientToScreen(hwnd, &mut center);
             (center.x - pw / 2, center.y - ph / 2, center)
-        };
-
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        let monitor = MonitorFromPoint(ref_pt, MONITOR_DEFAULTTONEAREST);
-        if GetMonitorInfoW(monitor, &mut info) != 0 {
-            let margin = (8. * scale).round() as i32;
-            let work = info.rcWork;
-            x = x.clamp(
-                work.left + margin,
-                (work.right - margin - pw).max(work.left + margin),
-            );
-            y = y.clamp(
-                work.top + margin,
-                (work.bottom - margin - ph).max(work.top + margin),
-            );
         }
+    };
+    let margin = (8. * scale).round() as i32;
+    let pos = popup::clamp_to_monitor((x, y), (pw, ph), ref_pt, margin, false);
 
-        let instance = GetModuleHandleW(null());
-        let panel = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-            w!("Vane.SettingsPanel"),
-            null(),
-            WS_POPUP | WS_CLIPSIBLINGS,
-            x,
-            y,
-            pw,
-            ph,
-            hwnd,
-            null_mut(),
-            instance,
-            null(),
-        );
-        if panel.is_null() {
-            return;
-        }
-
-        let dark: i32 = 1;
-        DwmSetWindowAttribute(
-            panel,
-            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-            (&dark as *const i32).cast(),
-            4,
-        );
-        let corner = DWMWCP_ROUND;
-        DwmSetWindowAttribute(
-            panel,
-            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-            (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
-            4,
-        );
-        let border: u32 = 0x0024344c; // RGB(0x4c, 0x34, 0x24)
-        DwmSetWindowAttribute(
-            panel,
-            DWMWA_BORDER_COLOR as u32,
-            (&border as *const u32).cast(),
-            4,
-        );
-
-        let mut state = PanelState {
-            settings: initial,
-            tab: Tab::General,
-            recording: None,
-            hover: None,
-            done: false,
-            picking_folder: false,
-            scale,
-            on_change,
-        };
-        SetWindowLongPtrW(
-            panel,
-            GWLP_USERDATA,
-            (&mut state as *mut PanelState<'_>) as isize,
-        );
-        ShowWindow(panel, SW_SHOW);
-        UpdateWindow(panel);
-
-        let mut msg = MSG::default();
-        while !state.done {
-            let status = GetMessageW(&mut msg, null_mut(), 0, 0);
-            if status <= 0 {
-                if status == 0 {
-                    PostQuitMessage(msg.wParam as i32);
-                }
-                break;
-            }
-            if msg.hwnd == hwnd && msg.message == WM_CLOSE {
-                state.done = true;
-                PostMessageW(hwnd, WM_CLOSE, msg.wParam, msg.lParam);
-                break;
-            }
-            if msg.hwnd == hwnd && msg.message == WM_TIMER && msg.wParam == 2 {
-                continue;
-            }
-            if !state.picking_folder
-                && msg.hwnd != panel
-                && matches!(
-                    msg.message,
-                    WM_LBUTTONDOWN
-                        | WM_RBUTTONDOWN
-                        | WM_MBUTTONDOWN
-                        | WM_NCLBUTTONDOWN
-                        | WM_NCRBUTTONDOWN
-                )
-            {
-                state.done = true;
-                break;
-            }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-
-        SetWindowLongPtrW(panel, GWLP_USERDATA, 0);
-        DestroyWindow(panel);
-        PostMessageW(hwnd, vane::player::WAKE, 0, 0);
-    }
+    let mut state = PanelState {
+        settings: initial,
+        tab: Tab::General,
+        recording: None,
+        hover: None,
+        done: false,
+        picking_folder: false,
+        scale,
+        on_change,
+    };
+    popup::run(hwnd, pos, (pw, ph), &mut state);
 }
