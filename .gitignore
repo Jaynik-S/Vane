@@ -3,3 +3,13 @@
 /dist/
 /runtime/
 /samples/
+/mockups/
+
+*.log
+*.tmp
+*.bak
+vane-settings.ini
+
+Thumbs.db
+desktop.ini
+.DS_Store
