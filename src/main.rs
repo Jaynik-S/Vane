@@ -40,7 +40,16 @@ struct App {
     wheel_delta: i32,
     placement: WINDOWPLACEMENT,
     hidden_cursor: POINT,
+    click_restarted: bool,
     closing: bool,
+}
+
+fn clamp_handle_target(time: Timeline, edge: Edge, target: f64) -> f64 {
+    let duration = time.duration();
+    match edge {
+        Edge::In => target.clamp(0.0, (time.end() - 0.001).max(0.0)),
+        Edge::Out => target.clamp((time.start() + 0.001).min(duration), duration),
+    }
 }
 
 impl App {
@@ -392,8 +401,9 @@ impl App {
             return;
         };
         let layout = window::layout(self.hwnd, &self.view);
-        let target = layout.track.fraction(x - offset) * self.view.time.duration();
+        let mut target = layout.track.fraction(x - offset) * self.view.time.duration();
         if let Action::Handle(edge) = action {
+            target = clamp_handle_target(self.view.time, edge, target);
             self.mark(edge, target);
         }
         self.view.time.set_position(target);
@@ -455,10 +465,15 @@ impl App {
     }
 
     fn click(&mut self, x: f32, y: f32) {
+        self.click_restarted = false;
         let layout = window::layout(self.hwnd, &self.view);
         match layout.hit(x, y) {
             Some(Action::Open) => self.choose_file(),
-            Some(Action::Video | Action::Play) => self.toggle(),
+            Some(Action::Video) => {
+                self.click_restarted = self.view.ended;
+                self.toggle();
+            }
+            Some(Action::Play) => self.toggle(),
             Some(Action::Rate) => self.speed_menu(),
             Some(Action::Export) => self.export(),
             Some(Action::Settings) => self.open_settings(),
@@ -497,6 +512,7 @@ impl App {
         self.view.playing_file = true;
         self.view.ended = false;
         self.view.trim = false;
+        self.click_restarted = false;
         self.show_controls();
         self.set_persistent_notice("Opening…");
         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -674,7 +690,9 @@ impl App {
             }
             WM_LBUTTONDBLCLK if !self.closing && self.view.playing_file => {
                 if self.view.hover == Some(Action::Video) {
-                    self.toggle();
+                    if !std::mem::take(&mut self.click_restarted) {
+                        self.toggle();
+                    }
                     self.fullscreen();
                 }
             }
@@ -799,11 +817,77 @@ fn main() {
             wheel_delta: 0,
             placement: WINDOWPLACEMENT::default(),
             hidden_cursor: POINT::default(),
+            click_restarted: false,
             closing: false,
         }
         .run(),
         Err(e) => unsafe {
             MessageBoxW(null_mut(), wide(&e).as_ptr(), w!("Vane"), MB_ICONERROR);
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_in_handle_never_overshoots_out() {
+        let mut time = Timeline::default();
+        time.set_duration(20.0);
+        assert!(time.mark(Edge::Out, 12.0));
+
+        let clamped = clamp_handle_target(time, Edge::In, 15.0);
+        assert!((clamped - 11.999).abs() < 1e-9);
+        assert!(clamped < time.end());
+        assert!(time.mark(Edge::In, clamped));
+        assert_eq!(time.start(), clamped);
+    }
+
+    #[test]
+    fn clamp_out_handle_never_overshoots_in() {
+        let mut time = Timeline::default();
+        time.set_duration(20.0);
+        assert!(time.mark(Edge::In, 8.0));
+
+        let clamped = clamp_handle_target(time, Edge::Out, 3.0);
+        assert!((clamped - 8.001).abs() < 1e-9);
+        assert!(clamped > time.start());
+        assert!(time.mark(Edge::Out, clamped));
+        assert_eq!(time.end(), clamped);
+    }
+
+    #[test]
+    fn clamp_handle_passes_through_in_bounds_targets() {
+        let mut time = Timeline::default();
+        time.set_duration(20.0);
+        assert!(time.mark(Edge::In, 4.0));
+        assert!(time.mark(Edge::Out, 16.0));
+
+        assert_eq!(clamp_handle_target(time, Edge::In, 10.0), 10.0);
+        assert_eq!(clamp_handle_target(time, Edge::Out, 12.5), 12.5);
+        assert_eq!(clamp_handle_target(time, Edge::In, -5.0), 0.0);
+        assert_eq!(clamp_handle_target(time, Edge::Out, 25.0), 20.0);
+    }
+
+    #[test]
+    fn clamp_handle_handles_zero_and_tiny_durations() {
+        let zero = Timeline::default();
+        assert_eq!(clamp_handle_target(zero, Edge::In, 1.0), 0.0);
+        assert_eq!(clamp_handle_target(zero, Edge::Out, 1.0), 0.0);
+
+        let mut tiny_end = Timeline::default();
+        tiny_end.set_duration(10.0);
+        assert!(tiny_end.mark(Edge::Out, 0.0005));
+        let clamped_in = clamp_handle_target(tiny_end, Edge::In, 5.0);
+        assert_eq!(clamped_in, 0.0);
+        assert!(tiny_end.mark(Edge::In, clamped_in));
+
+        let mut near_end = Timeline::default();
+        near_end.set_duration(10.0);
+        assert!(near_end.mark(Edge::In, 9.9995));
+        let clamped_out = clamp_handle_target(near_end, Edge::Out, 1.0);
+        assert_eq!(clamped_out, 10.0);
+        assert!(near_end.mark(Edge::Out, clamped_out));
     }
 }
