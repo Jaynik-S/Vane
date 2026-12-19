@@ -36,12 +36,66 @@ struct App {
     drag: Option<(Action, f32)>,
     export_result: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     close_after_export: bool,
+    notice_transient: bool,
+    wheel_delta: i32,
     placement: WINDOWPLACEMENT,
     hidden_cursor: POINT,
     closing: bool,
 }
 
 impl App {
+    fn export_notice(&self) -> Option<String> {
+        if self.close_after_export {
+            Some("Closing after export…".into())
+        } else if self.view.exporting {
+            Some("Exporting…".into())
+        } else {
+            None
+        }
+    }
+
+    fn set_transient_notice(&mut self, text: impl Into<String>, ms: u32) {
+        self.view.notice = Some(text.into());
+        self.notice_transient = true;
+        unsafe {
+            SetTimer(self.hwnd, 1, ms, None);
+        }
+    }
+
+    fn set_persistent_notice(&mut self, text: impl Into<String>) {
+        self.view.notice = Some(text.into());
+        self.notice_transient = false;
+        unsafe {
+            KillTimer(self.hwnd, 1);
+        }
+    }
+
+    fn clear_notice(&mut self) {
+        self.view.notice = self.export_notice();
+        self.notice_transient = false;
+        unsafe {
+            KillTimer(self.hwnd, 1);
+        }
+    }
+
+    fn adjust_volume(&mut self, delta: i32) {
+        let next = (self.view.volume + delta as f64).clamp(0.0, 100.0);
+        self.view.volume = next;
+        self.send(&["set", "volume", &next.to_string()]);
+        if self.view.muted {
+            self.view.muted = false;
+            self.send(&["set", "mute", "no"]);
+        }
+        self.set_transient_notice(format!("Volume {}%", next.round() as i32), 1600);
+    }
+
+    fn toggle_mute(&mut self) {
+        let muted = !self.view.muted;
+        self.view.muted = muted;
+        self.send(&["set", "mute", if muted { "yes" } else { "no" }]);
+        self.set_transient_notice(if muted { "Muted" } else { "Unmuted" }, 1600);
+    }
+
     fn fullscreen(&mut self) {
         self.view.fullscreen = !self.view.fullscreen;
         self.view.hidden = false;
@@ -88,7 +142,7 @@ impl App {
         self.view.mode = next.export_mode;
         self.settings = next;
         if let Err(e) = self.settings.save() {
-            self.view.notice = Some(format!("Could not save settings. {e}"));
+            self.set_transient_notice(format!("Could not save settings. {e}"), 3500);
         }
         window::refresh(self.hwnd, &self.view);
     }
@@ -161,7 +215,7 @@ impl App {
                 1 => self.mark(Edge::Out, self.view.time.position()),
                 2 => {
                     self.view.time.clear_marks();
-                    self.view.notice = None;
+                    self.clear_notice();
                 }
                 3 => self.view.trim = !self.view.trim,
                 _ => (),
@@ -197,7 +251,7 @@ impl App {
             match index {
                 0 => self.choose_file(),
                 1 => self.fullscreen(),
-                2 => self.send(&["cycle", "mute"]),
+                2 => self.toggle_mute(),
                 3 => {
                     let next = if self.view.mode == Mode::Fast {
                         Mode::Precise
@@ -279,14 +333,9 @@ impl App {
         self.export_result = None;
         self.view.exporting = false;
         match result {
-            Ok(()) => {
-                self.view.notice = Some("Clip saved".into());
-                unsafe {
-                    SetTimer(self.hwnd, 1, 3500, None);
-                }
-            }
+            Ok(()) => self.set_transient_notice("Clip saved", 3500),
             Err(e) => {
-                self.view.notice = None;
+                self.clear_notice();
                 unsafe {
                     MessageBoxW(
                         self.hwnd,
@@ -307,7 +356,7 @@ impl App {
         if self.view.exporting {
             self.close_after_export = true;
             self.send(&["set", "pause", "yes"]);
-            self.view.notice = Some("Closing after export…".into());
+            self.set_persistent_notice("Closing after export…");
             return;
         }
         self.closing = true;
@@ -322,17 +371,19 @@ impl App {
 
     fn mark(&mut self, edge: Edge, seconds: f64) {
         self.view.trim = true;
-        self.view.notice = if self.view.time.mark(edge, seconds) {
-            None
+        if self.view.time.mark(edge, seconds) {
+            if self.notice_transient || !self.view.exporting {
+                self.clear_notice();
+            }
         } else {
-            Some(
+            self.set_transient_notice(
                 match edge {
                     Edge::In => "Set In before Out",
                     Edge::Out => "Set Out after In",
-                }
-                .into(),
-            )
-        };
+                },
+                2000,
+            );
+        }
     }
 
     fn drag_to(&mut self, x: f32, y: f32, finish: bool) {
@@ -442,7 +493,7 @@ impl App {
         self.view.ended = false;
         self.view.trim = false;
         self.show_controls();
-        self.view.notice = Some("Opening…".into());
+        self.set_persistent_notice("Opening…");
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         unsafe {
             SetWindowTextW(self.hwnd, wide(&format!("{name}  —  Vane")).as_ptr());
@@ -454,7 +505,7 @@ impl App {
     fn send(&mut self, args: &[&str]) {
         if let Some(player) = &self.player {
             if let Err(e) = player.send(args) {
-                self.view.notice = Some(e);
+                self.set_transient_notice(e, 3500);
             }
         }
     }
@@ -511,7 +562,7 @@ impl App {
                         self.mark(Edge::Out, self.view.time.position())
                     }
                     BindAction::Export if !repeat => self.export(),
-                    BindAction::Mute if !repeat => self.send(&["cycle", "mute"]),
+                    BindAction::Mute if !repeat => self.toggle_mute(),
                     BindAction::Fullscreen if !repeat => self.fullscreen(),
                     _ => (),
                 }
@@ -525,10 +576,7 @@ impl App {
                 } else {
                     -self.settings.volume_step
                 };
-                self.send(&["add", "volume", &delta.to_string()]);
-                if self.view.muted {
-                    self.send(&["set", "mute", "no"]);
-                }
+                self.adjust_volume(delta);
             }
             VK_F11 if !repeat => self.fullscreen(),
             VK_ESCAPE if self.view.fullscreen => self.fullscreen(),
@@ -548,9 +596,8 @@ impl App {
     fn poll(&mut self) {
         self.check_export();
         while let Some(ev) = self.player.as_mut().and_then(Player::poll) {
-            let v = &mut self.view;
             match ev {
-                Event::Loaded => v.notice = None,
+                Event::Loaded => self.clear_notice(),
                 Event::Shutdown => {
                     self.player = None;
                     unsafe {
@@ -559,28 +606,28 @@ impl App {
                     return;
                 }
                 Event::Failure(e) => {
-                    v.playing_file = false;
-                    if v.fullscreen {
+                    self.view.playing_file = false;
+                    if self.view.fullscreen {
                         self.fullscreen();
                     }
-                    self.view.notice = Some(format!("Cannot play this file. {e}"));
+                    self.set_persistent_notice(format!("Cannot play this file. {e}"));
                     self.file = None;
                     unsafe {
                         SetWindowTextW(self.hwnd, w!("Vane"));
                     }
                 }
-                Event::CommandError(e) => v.notice = Some(e),
+                Event::CommandError(e) => self.set_transient_notice(e, 3500),
                 Event::Position(t) => {
                     if !matches!(self.drag, Some((Action::Seek | Action::Handle(_), _))) {
-                        v.time.set_position(t);
+                        self.view.time.set_position(t);
                     }
                 }
-                Event::Duration(d) => v.time.set_duration(d),
-                Event::Speed(s) => v.speed = s,
-                Event::Paused(p) => v.paused = p,
-                Event::Ended(b) => v.ended = b,
-                Event::Volume(n) => v.volume = n,
-                Event::Muted(b) => v.muted = b,
+                Event::Duration(d) => self.view.time.set_duration(d),
+                Event::Speed(s) => self.view.speed = s,
+                Event::Paused(p) => self.view.paused = p,
+                Event::Ended(b) => self.view.ended = b,
+                Event::Volume(n) => self.view.volume = n,
+                Event::Muted(b) => self.view.muted = b,
             }
         }
     }
@@ -593,8 +640,9 @@ impl App {
                 unsafe {
                     KillTimer(self.hwnd, 1);
                 }
-                if self.view.notice.as_deref() == Some("Clip saved") {
-                    self.view.notice = None;
+                if self.notice_transient {
+                    self.notice_transient = false;
+                    self.view.notice = self.export_notice();
                 }
             }
             WM_TIMER if msg.wParam == 2 => {
@@ -671,6 +719,17 @@ impl App {
                     }
                 }
             }
+            WM_MOUSEWHEEL if !self.closing && self.view.playing_file => {
+                self.wheel_delta += (msg.wParam >> 16) as i16 as i32;
+                let steps = self.wheel_delta / WHEEL_DELTA as i32;
+                if steps != 0 {
+                    self.wheel_delta %= WHEEL_DELTA as i32;
+                    if self.view.fullscreen {
+                        self.show_controls();
+                    }
+                    self.adjust_volume(steps * self.settings.volume_step);
+                }
+            }
             WM_MOUSELEAVE => self.view.hover = None,
             WM_DROPFILES if !self.closing => unsafe {
                 let drop = msg.wParam as HDROP;
@@ -678,7 +737,11 @@ impl App {
                 let n = DragQueryFileW(drop, 0, name.as_mut_ptr(), name.len() as u32);
                 DragFinish(drop);
                 if let Err(e) = self.open(String::from_utf16_lossy(&name[..n as usize]).into()) {
-                    self.view.notice = Some(e);
+                    if self.view.playing_file {
+                        self.set_transient_notice(e, 3500);
+                    } else {
+                        self.set_persistent_notice(e);
+                    }
                 }
             },
             _ => return false,
@@ -692,7 +755,7 @@ impl App {
     fn run(mut self) {
         if let Some(path) = std::env::args_os().nth(1) {
             if let Err(e) = self.open(path.into()) {
-                self.view.notice = Some(e);
+                self.set_persistent_notice(e);
             }
             window::refresh(self.hwnd, &self.view);
         }
@@ -727,6 +790,8 @@ fn main() {
             drag: None,
             export_result: None,
             close_after_export: false,
+            notice_transient: false,
+            wheel_delta: 0,
             placement: WINDOWPLACEMENT::default(),
             hidden_cursor: POINT::default(),
             closing: false,
