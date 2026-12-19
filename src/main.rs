@@ -42,6 +42,7 @@ struct App {
     player: Option<Player>,
     settings: Settings,
     requested_speed: f64,
+    trim_loop: bool,
     view: View,
     file: Option<PathBuf>,
     drag: Option<DragState>,
@@ -153,6 +154,85 @@ impl App {
         self.poll();
     }
 
+    fn sync_trim_loop(&mut self) {
+        if self.trim_loop && self.view.trim {
+            if let Some((a, b)) = self.view.time.ab_loop_bounds() {
+                let a = format!("{a:.6}");
+                let b = format!("{b:.6}");
+                self.send(&["set", "ab-loop-a", &a]);
+                self.send(&["set", "ab-loop-b", &b]);
+                return;
+            }
+        }
+        self.clear_trim_loop();
+    }
+
+    fn clear_trim_loop(&mut self) {
+        if self.trim_loop {
+            self.trim_loop = false;
+            if self.player.is_some() {
+                self.send(&["set", "ab-loop-a", "no"]);
+                self.send(&["set", "ab-loop-b", "no"]);
+            }
+        }
+    }
+
+    fn set_trim(&mut self, enabled: bool) {
+        self.view.trim = enabled;
+        if !enabled {
+            self.clear_trim_loop();
+        }
+    }
+
+    fn reset_trim(&mut self) {
+        self.view.time.clear_marks();
+        self.clear_trim_loop();
+        if !self.view.exporting {
+            self.view.notice = None;
+        }
+    }
+
+    fn jump_to(&mut self, edge: Edge) {
+        if self.view.time.duration() <= 0.0 {
+            return;
+        }
+        let target = match edge {
+            Edge::In => self.view.time.start(),
+            Edge::Out => self.view.time.end(),
+        };
+        self.view.time.set_position(target);
+        self.send(&["seek", &target.to_string(), "absolute+exact"]);
+    }
+
+    fn toggle_trim_loop(&mut self) {
+        if self.trim_loop {
+            self.clear_trim_loop();
+            if !self.view.exporting {
+                self.view.notice = Some("Loop off".into());
+                unsafe {
+                    SetTimer(self.hwnd, 1, 2500, None);
+                }
+            }
+        } else if let Some((start, end)) = self.view.time.ab_loop_bounds() {
+            self.view.trim = true;
+            self.trim_loop = true;
+            self.sync_trim_loop();
+            if self.view.ended
+                || self.view.time.position() < start
+                || self.view.time.position() >= end
+            {
+                self.view.time.set_position(start);
+                self.send(&["seek", &start.to_string(), "absolute+exact"]);
+            }
+            if !self.view.exporting {
+                self.view.notice = Some("Looping selection".into());
+                unsafe {
+                    SetTimer(self.hwnd, 1, 2500, None);
+                }
+            }
+        }
+    }
+
     fn trim_menu(&mut self) {
         let keys = self.settings.keys;
         let toggle = if self.view.trim {
@@ -163,18 +243,22 @@ impl App {
         let labels = [
             format!("Mark In here   ({})", key_display(keys.mark_in)),
             format!("Mark Out here   ({})", key_display(keys.mark_out)),
+            "Jump to In   ([)".into(),
+            "Jump to Out   (])".into(),
+            "Loop selection   (L)".into(),
             "Reset trim".into(),
             toggle,
         ];
-        if let Some(index) = dialog::menu(self.hwnd, &labels, usize::MAX, None) {
+        let selected = if self.trim_loop { 4 } else { usize::MAX };
+        if let Some(index) = dialog::menu(self.hwnd, &labels, selected, None) {
             match index {
                 0 => self.mark(Edge::In, self.view.time.position()),
                 1 => self.mark(Edge::Out, self.view.time.position()),
-                2 => {
-                    self.view.time.clear_marks();
-                    self.view.notice = None;
-                }
-                3 => self.view.trim = !self.view.trim,
+                2 => self.jump_to(Edge::In),
+                3 => self.jump_to(Edge::Out),
+                4 => self.toggle_trim_loop(),
+                5 => self.reset_trim(),
+                6 => self.set_trim(!self.view.trim),
                 _ => (),
             }
         }
@@ -333,17 +417,22 @@ impl App {
 
     fn mark(&mut self, edge: Edge, seconds: f64) {
         self.view.trim = true;
-        self.view.notice = if self.view.time.mark(edge, seconds) {
-            None
-        } else {
-            Some(
+        if self.view.time.mark(edge, seconds) {
+            if !self.view.exporting {
+                self.view.notice = None;
+            }
+            if self.trim_loop {
+                self.sync_trim_loop();
+            }
+        } else if !self.view.exporting {
+            self.view.notice = Some(
                 match edge {
                     Edge::In => "Set In before Out",
                     Edge::Out => "Set Out after In",
                 }
                 .into(),
-            )
-        };
+            );
+        }
     }
 
     fn drag_to(&mut self, x: f32, y: f32, finish: bool) {
@@ -352,6 +441,7 @@ impl App {
         };
         let layout = window::layout(self.hwnd, &self.view);
         let raw_target = layout.track.fraction(x - offset) * self.view.time.duration();
+        let is_handle = matches!(action, Action::Handle(_));
         let target = if let Action::Handle(edge) = action {
             self.view.trim = true;
             if !self.view.exporting {
@@ -364,6 +454,9 @@ impl App {
         self.view.time.set_position(target);
         if finish {
             let was_playing = self.drag.take().is_some_and(|d| d.was_playing);
+            if is_handle && self.trim_loop {
+                self.sync_trim_loop();
+            }
             self.send(&["seek", &target.to_string(), "absolute+exact"]);
             if was_playing {
                 self.send(&["set", "pause", "no"]);
@@ -373,12 +466,22 @@ impl App {
             }
             self.view.hover = window::layout(self.hwnd, &self.view).hit(x, y);
             window::cursor(&self.view);
-        } else if let Some(drag) = self.drag.as_mut() {
-            if drag
-                .last_seek
-                .is_none_or(|t| t.elapsed() >= Duration::from_millis(50))
-            {
-                drag.last_seek = Some(Instant::now());
+        } else {
+            let should_seek = self.drag.as_mut().is_some_and(|drag| {
+                if drag
+                    .last_seek
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(50))
+                {
+                    drag.last_seek = Some(Instant::now());
+                    true
+                } else {
+                    false
+                }
+            });
+            if should_seek {
+                if is_handle && self.trim_loop {
+                    self.sync_trim_loop();
+                }
                 self.send(&["seek", &target.to_string(), "absolute+keyframes"]);
             }
         }
@@ -434,7 +537,7 @@ impl App {
             Some(Action::Rate) => self.speed_menu(),
             Some(Action::Export) => self.export(),
             Some(Action::Settings) => self.open_settings(),
-            Some(Action::Trim) => self.view.trim = !self.view.trim,
+            Some(Action::Trim) => self.set_trim(!self.view.trim),
             Some(action @ (Action::Seek | Action::Handle(_))) => {
                 let offset = if let Action::Handle(edge) = action {
                     let t = self.view.time;
@@ -473,7 +576,10 @@ impl App {
         }
         let player = self.player.as_ref().unwrap();
         player.send(&["loadfile", &path.to_string_lossy(), "replace"])?;
+        player.send(&["set", "ab-loop-a", "no"])?;
+        player.send(&["set", "ab-loop-b", "no"])?;
         player.send(&["set", "pause", "no"])?;
+        self.trim_loop = false;
         self.view.time = Timeline::default();
         self.view.playing_file = true;
         self.view.ended = false;
@@ -507,6 +613,7 @@ impl App {
 
     fn key(&mut self, key: u16, repeat: bool) {
         let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) < 0 };
+        let shift = unsafe { GetKeyState(VK_SHIFT as i32) < 0 };
         if !repeat && key == VK_OEM_COMMA && ctrl {
             self.open_settings();
             return;
@@ -517,6 +624,16 @@ impl App {
         }
         if !self.view.playing_file {
             return;
+        }
+        if !ctrl && shift && !repeat {
+            if key == self.settings.keys.mark_in {
+                self.jump_to(Edge::In);
+                return;
+            }
+            if key == self.settings.keys.mark_out {
+                self.jump_to(Edge::Out);
+                return;
+            }
         }
         if !ctrl {
             if let Some(action) = self.settings.keys.action_for(key) {
@@ -542,7 +659,7 @@ impl App {
                         let rate = self.settings.adjust_speed(self.requested_speed, true);
                         self.speed(rate);
                     }
-                    BindAction::Trim if !repeat => self.view.trim = !self.view.trim,
+                    BindAction::Trim if !repeat => self.set_trim(!self.view.trim),
                     BindAction::MarkIn if !repeat => self.mark(Edge::In, self.view.time.position()),
                     BindAction::MarkOut if !repeat => {
                         self.mark(Edge::Out, self.view.time.position())
@@ -569,7 +686,10 @@ impl App {
             }
             VK_F11 if !repeat => self.fullscreen(),
             VK_ESCAPE if self.view.fullscreen => self.fullscreen(),
-            VK_ESCAPE => self.view.trim = false,
+            VK_ESCAPE => self.set_trim(false),
+            VK_OEM_4 if !repeat && !ctrl => self.jump_to(Edge::In),
+            VK_OEM_6 if !repeat && !ctrl => self.jump_to(Edge::Out),
+            VK_L if !repeat && !ctrl => self.toggle_trim_loop(),
             VK_HOME => self.send(&["seek", "0", "absolute+exact"]),
             VK_OEM_PERIOD => self.send(&["frame-step"]),
             VK_OEM_COMMA if !ctrl => self.send(&["frame-back-step"]),
@@ -612,7 +732,12 @@ impl App {
                         v.time.set_position(t);
                     }
                 }
-                Event::Duration(d) => v.time.set_duration(d),
+                Event::Duration(d) => {
+                    v.time.set_duration(d);
+                    if self.trim_loop {
+                        self.sync_trim_loop();
+                    }
+                }
                 Event::Speed(s) => v.speed = s,
                 Event::Paused(p) => v.paused = p,
                 Event::Ended(b) => v.ended = b,
@@ -630,7 +755,10 @@ impl App {
                 unsafe {
                     KillTimer(self.hwnd, 1);
                 }
-                if self.view.notice.as_deref() == Some("Clip saved") {
+                if matches!(
+                    self.view.notice.as_deref(),
+                    Some("Clip saved" | "Looping selection" | "Loop off")
+                ) {
                     self.view.notice = None;
                 }
             }
@@ -759,6 +887,7 @@ fn main() {
             player: None,
             settings,
             requested_speed: 1.0,
+            trim_loop: false,
             view,
             file: None,
             drag: None,

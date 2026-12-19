@@ -61,6 +61,14 @@ impl Timeline {
         self.end = None;
     }
 
+    pub fn ab_loop_bounds(&self) -> Option<(f64, f64)> {
+        if self.duration > 0.0 && self.end() > self.start() {
+            Some((self.start(), self.end()))
+        } else {
+            None
+        }
+    }
+
     pub fn mark(&mut self, edge: Edge, seconds: f64) -> bool {
         if !seconds.is_finite() || !(0.0..=self.duration).contains(&seconds) {
             return false;
@@ -238,5 +246,21 @@ mod tests {
         let out_pos = t.drag_mark(Edge::Out, 0.0);
         assert!((out_pos - 0.004).abs() < 1e-9);
         assert!(t.start() < t.end());
+    }
+
+    #[test]
+    fn ab_loop_bounds_tracks_duration_and_marks() {
+        let mut t = Timeline::default();
+        assert_eq!(t.ab_loop_bounds(), None);
+
+        t.set_duration(20.0);
+        assert_eq!(t.ab_loop_bounds(), Some((0.0, 20.0)));
+
+        assert!(t.mark(Edge::In, 4.5));
+        assert!(t.mark(Edge::Out, 12.25));
+        assert_eq!(t.ab_loop_bounds(), Some((4.5, 12.25)));
+
+        t.clear_marks();
+        assert_eq!(t.ab_loop_bounds(), Some((0.0, 20.0)));
     }
 }
