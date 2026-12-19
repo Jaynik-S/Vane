@@ -5,7 +5,11 @@ mod dialog;
 mod paint;
 mod settings_panel;
 mod window;
-use std::{path::PathBuf, ptr::null_mut};
+use std::{
+    path::PathBuf,
+    ptr::null_mut,
+    time::{Duration, Instant},
+};
 use vane::{
     export::{self, Mode},
     player::{Event, Player, WAKE},
@@ -25,6 +29,13 @@ use windows_sys::{
     core::w,
 };
 
+struct DragState {
+    action: Action,
+    offset: f32,
+    was_playing: bool,
+    last_seek: Option<Instant>,
+}
+
 struct App {
     hwnd: HWND,
     video: HWND,
@@ -33,7 +44,7 @@ struct App {
     requested_speed: f64,
     view: View,
     file: Option<PathBuf>,
-    drag: Option<(Action, f32)>,
+    drag: Option<DragState>,
     export_result: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     close_after_export: bool,
     placement: WINDOWPLACEMENT,
@@ -336,23 +347,40 @@ impl App {
     }
 
     fn drag_to(&mut self, x: f32, y: f32, finish: bool) {
-        let Some((action, offset)) = self.drag else {
+        let Some((action, offset)) = self.drag.as_ref().map(|d| (d.action, d.offset)) else {
             return;
         };
         let layout = window::layout(self.hwnd, &self.view);
-        let target = layout.track.fraction(x - offset) * self.view.time.duration();
-        if let Action::Handle(edge) = action {
-            self.mark(edge, target);
-        }
+        let raw_target = layout.track.fraction(x - offset) * self.view.time.duration();
+        let target = if let Action::Handle(edge) = action {
+            self.view.trim = true;
+            if !self.view.exporting {
+                self.view.notice = None;
+            }
+            self.view.time.drag_mark(edge, raw_target)
+        } else {
+            raw_target
+        };
         self.view.time.set_position(target);
         if finish {
+            let was_playing = self.drag.take().is_some_and(|d| d.was_playing);
             self.send(&["seek", &target.to_string(), "absolute+exact"]);
-            self.drag = None;
+            if was_playing {
+                self.send(&["set", "pause", "no"]);
+            }
             unsafe {
                 ReleaseCapture();
             }
             self.view.hover = window::layout(self.hwnd, &self.view).hit(x, y);
             window::cursor(&self.view);
+        } else if let Some(drag) = self.drag.as_mut() {
+            if drag
+                .last_seek
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(50))
+            {
+                drag.last_seek = Some(Instant::now());
+                self.send(&["seek", &target.to_string(), "absolute+keyframes"]);
+            }
         }
     }
 
@@ -415,11 +443,20 @@ impl App {
                 } else {
                     0.
                 };
+                let was_playing = !self.view.paused && !self.view.ended;
+                if was_playing {
+                    self.send(&["set", "pause", "yes"]);
+                }
                 unsafe {
                     SetCapture(self.hwnd);
                 }
                 self.view.hover = Some(action);
-                self.drag = Some((action, offset));
+                self.drag = Some(DragState {
+                    action,
+                    offset,
+                    was_playing,
+                    last_seek: None,
+                });
                 self.drag_to(x, y, false);
             }
             _ => (),
@@ -571,7 +608,7 @@ impl App {
                 }
                 Event::CommandError(e) => v.notice = Some(e),
                 Event::Position(t) => {
-                    if !matches!(self.drag, Some((Action::Seek | Action::Handle(_), _))) {
+                    if self.drag.is_none() {
                         v.time.set_position(t);
                     }
                 }
