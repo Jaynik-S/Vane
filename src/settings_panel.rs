@@ -852,7 +852,19 @@ impl PanelState<'_> {
                 changed = false;
             }
             Reset => match self.tab {
-                Tab::General => self.settings = Settings::default(),
+                Tab::General => {
+                    let (volume, muted, window) = (
+                        self.settings.volume,
+                        self.settings.muted,
+                        self.settings.window,
+                    );
+                    self.settings = Settings {
+                        volume,
+                        muted,
+                        window,
+                        ..Settings::default()
+                    };
+                }
                 Tab::Shortcuts => {
                     self.settings.keys = Keybinds::default();
                     self.recording = None;

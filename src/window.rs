@@ -2,7 +2,10 @@ use std::{
     cell::RefCell,
     ptr::{null, null_mut},
 };
-use vane::ui::{Layout, View};
+use vane::{
+    settings::WindowBounds,
+    ui::{Layout, View},
+};
 use windows_sys::{
     Win32::{
         Foundation::*,
@@ -199,7 +202,61 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
     }
 }
 
-pub fn create() -> Result<(HWND, HWND), String> {
+pub fn bounds(hwnd: HWND, fullscreen: bool, placement: &WINDOWPLACEMENT) -> Option<WindowBounds> {
+    unsafe {
+        let rect = if !fullscreen && IsIconic(hwnd) == 0 && IsZoomed(hwnd) == 0 {
+            let mut r = RECT::default();
+            if GetWindowRect(hwnd, &mut r) == 0 {
+                return None;
+            }
+            r
+        } else {
+            let normal = if fullscreen {
+                placement.rcNormalPosition
+            } else {
+                let mut wp = WINDOWPLACEMENT {
+                    length: size_of::<WINDOWPLACEMENT>() as u32,
+                    ..Default::default()
+                };
+                if GetWindowPlacement(hwnd, &mut wp) == 0 {
+                    return None;
+                }
+                wp.rcNormalPosition
+            };
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let (dx, dy) =
+                if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info)
+                    != 0
+                {
+                    (
+                        info.rcWork.left - info.rcMonitor.left,
+                        info.rcWork.top - info.rcMonitor.top,
+                    )
+                } else {
+                    (0, 0)
+                };
+            RECT {
+                left: normal.left + dx,
+                top: normal.top + dy,
+                right: normal.right + dx,
+                bottom: normal.bottom + dy,
+            }
+        };
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        (width > 0 && height > 0).then_some(WindowBounds {
+            x: rect.left,
+            y: rect.top,
+            width,
+            height,
+        })
+    }
+}
+
+pub fn create(saved: Option<WindowBounds>) -> Result<(HWND, HWND), String> {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let instance = GetModuleHandleW(null());
@@ -216,15 +273,56 @@ pub fn create() -> Result<(HWND, HWND), String> {
             return Err(std::io::Error::last_os_error().to_string());
         }
         let s = GetDpiForSystem() as f32 / 96.;
-        let width = ((960. * s) as i32).min(GetSystemMetrics(SM_CXSCREEN));
-        let height = ((664. * s) as i32).min(GetSystemMetrics(SM_CYSCREEN) - 64);
+        let (x, y, width, height) = if let Some(bounds) = saved {
+            let min_w = (740. * s) as i32;
+            let min_h = (426. * s) as i32;
+            let rect = RECT {
+                left: bounds.x,
+                top: bounds.y,
+                right: bounds.x.saturating_add(bounds.width),
+                bottom: bounds.y.saturating_add(bounds.height),
+            };
+            let monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let clamped = if GetMonitorInfoW(monitor, &mut info) != 0 {
+                let work = info.rcWork;
+                bounds.clamp_to_work_area(
+                    work.left,
+                    work.top,
+                    work.right,
+                    work.bottom,
+                    min_w,
+                    min_h,
+                )
+            } else {
+                bounds.clamp_to_work_area(
+                    0,
+                    0,
+                    GetSystemMetrics(SM_CXSCREEN),
+                    GetSystemMetrics(SM_CYSCREEN),
+                    min_w,
+                    min_h,
+                )
+            };
+            (clamped.x, clamped.y, clamped.width, clamped.height)
+        } else {
+            (
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                ((960. * s) as i32).min(GetSystemMetrics(SM_CXSCREEN)),
+                ((664. * s) as i32).min(GetSystemMetrics(SM_CYSCREEN) - 64),
+            )
+        };
         let hwnd = CreateWindowExW(
             WS_EX_ACCEPTFILES,
             class.lpszClassName,
             w!("Vane"),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
+            x,
+            y,
             width,
             height,
             null_mut(),

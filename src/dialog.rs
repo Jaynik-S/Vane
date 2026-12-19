@@ -1,6 +1,6 @@
 use crate::{canvas::Canvas, window};
 use std::{
-    ffi::OsString,
+    ffi::{OsString, c_void},
     os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
     ptr::{null, null_mut},
@@ -11,7 +11,7 @@ use windows_sys::{
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
-        System::LibraryLoader::GetModuleHandleW,
+        System::{Com::*, LibraryLoader::GetModuleHandleW},
         UI::{
             Controls::{Dialogs::*, WM_MOUSELEAVE},
             Input::KeyboardAndMouse::*,
@@ -19,7 +19,7 @@ use windows_sys::{
             WindowsAndMessaging::*,
         },
     },
-    core::w,
+    core::{GUID, HRESULT, w},
 };
 
 const PAD_X: f32 = 6.;
@@ -100,7 +100,184 @@ pub fn choose(
     Ok(Some(OsString::from_wide(&buffer[..n]).into()))
 }
 
+const IID_IFILE_OPEN_DIALOG: GUID = GUID::from_u128(0xd57c7288_d4ad_4768_be02_9d969532d960);
+const HRESULT_CANCELLED: HRESULT = 0x800704C7u32 as i32;
+
+#[repr(C)]
+struct ComFileOpenDialog {
+    vtbl: *const IFileOpenDialogVtbl,
+}
+
+#[repr(C)]
+#[allow(dead_code)]
+struct IFileOpenDialogVtbl {
+    query_interface:
+        unsafe extern "system" fn(*mut ComFileOpenDialog, *const GUID, *mut *mut c_void) -> HRESULT,
+    add_ref: unsafe extern "system" fn(*mut ComFileOpenDialog) -> u32,
+    release: unsafe extern "system" fn(*mut ComFileOpenDialog) -> u32,
+    show: unsafe extern "system" fn(*mut ComFileOpenDialog, HWND) -> HRESULT,
+    _set_file_types: *const c_void,
+    _set_file_type_index: *const c_void,
+    _get_file_type_index: *const c_void,
+    _advise: *const c_void,
+    _unadvise: *const c_void,
+    set_options:
+        unsafe extern "system" fn(*mut ComFileOpenDialog, FILEOPENDIALOGOPTIONS) -> HRESULT,
+    get_options:
+        unsafe extern "system" fn(*mut ComFileOpenDialog, *mut FILEOPENDIALOGOPTIONS) -> HRESULT,
+    _set_default_folder: *const c_void,
+    _set_folder: *const c_void,
+    _get_folder: *const c_void,
+    _get_current_selection: *const c_void,
+    _set_file_name: *const c_void,
+    _get_file_name: *const c_void,
+    set_title: unsafe extern "system" fn(*mut ComFileOpenDialog, *const u16) -> HRESULT,
+    _set_ok_button_label: *const c_void,
+    _set_file_name_label: *const c_void,
+    get_result:
+        unsafe extern "system" fn(*mut ComFileOpenDialog, *mut *mut ComShellItem) -> HRESULT,
+}
+
+#[repr(C)]
+struct ComShellItem {
+    vtbl: *const IShellItemVtbl,
+}
+
+#[repr(C)]
+#[allow(dead_code)]
+struct IShellItemVtbl {
+    query_interface:
+        unsafe extern "system" fn(*mut ComShellItem, *const GUID, *mut *mut c_void) -> HRESULT,
+    add_ref: unsafe extern "system" fn(*mut ComShellItem) -> u32,
+    release: unsafe extern "system" fn(*mut ComShellItem) -> u32,
+    _bind_to_handler: *const c_void,
+    _get_parent: *const c_void,
+    get_display_name: unsafe extern "system" fn(*mut ComShellItem, SIGDN, *mut *mut u16) -> HRESULT,
+}
+
+struct ComGuard {
+    uninit: bool,
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.uninit {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
+struct DialogGuard(*mut ComFileOpenDialog);
+
+impl Drop for DialogGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                ((*(*self.0).vtbl).release)(self.0);
+            }
+        }
+    }
+}
+
+struct ShellItemGuard(*mut ComShellItem);
+
+impl Drop for ShellItemGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                ((*(*self.0).vtbl).release)(self.0);
+            }
+        }
+    }
+}
+
+struct CoTaskMemGuard(*mut u16);
+
+impl Drop for CoTaskMemGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                CoTaskMemFree(self.0.cast());
+            }
+        }
+    }
+}
+
 pub fn choose_folder(hwnd: HWND, title: &str) -> Option<PathBuf> {
+    unsafe {
+        let init_hr = CoInitializeEx(
+            null(),
+            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+        );
+        let _com = if init_hr == S_OK || init_hr == S_FALSE {
+            ComGuard { uninit: true }
+        } else if init_hr == RPC_E_CHANGED_MODE {
+            ComGuard { uninit: false }
+        } else {
+            return choose_folder_legacy(hwnd, title);
+        };
+
+        let mut raw_dialog: *mut c_void = null_mut();
+        let create_hr = CoCreateInstance(
+            &FileOpenDialog,
+            null_mut(),
+            CLSCTX_INPROC_SERVER,
+            &IID_IFILE_OPEN_DIALOG,
+            &mut raw_dialog,
+        );
+        if create_hr < 0 || raw_dialog.is_null() {
+            return choose_folder_legacy(hwnd, title);
+        }
+        let dialog = DialogGuard(raw_dialog.cast::<ComFileOpenDialog>());
+        let vtbl = &*(*dialog.0).vtbl;
+
+        let mut options: FILEOPENDIALOGOPTIONS = 0;
+        if (vtbl.get_options)(dialog.0, &mut options) < 0
+            || (vtbl.set_options)(
+                dialog.0,
+                options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST,
+            ) < 0
+        {
+            drop(dialog);
+            return choose_folder_legacy(hwnd, title);
+        }
+        let title_w = window::wide(title);
+        let _ = (vtbl.set_title)(dialog.0, title_w.as_ptr());
+
+        let show_hr = (vtbl.show)(dialog.0, hwnd);
+        if show_hr == HRESULT_CANCELLED || show_hr < 0 {
+            return None;
+        }
+
+        let mut raw_item: *mut ComShellItem = null_mut();
+        if (vtbl.get_result)(dialog.0, &mut raw_item) < 0 || raw_item.is_null() {
+            return None;
+        }
+        let item = ShellItemGuard(raw_item);
+
+        let mut raw_path: *mut u16 = null_mut();
+        let name_hr =
+            ((*(*item.0).vtbl).get_display_name)(item.0, SIGDN_FILESYSPATH, &mut raw_path);
+        let path_guard = CoTaskMemGuard(raw_path);
+        if name_hr < 0 || path_guard.0.is_null() {
+            return None;
+        }
+
+        let mut len = 0usize;
+        while *path_guard.0.add(len) != 0 {
+            len += 1;
+        }
+        if len == 0 {
+            return None;
+        }
+        let slice = std::slice::from_raw_parts(path_guard.0, len);
+        Some(OsString::from_wide(slice).into())
+    }
+}
+
+fn choose_folder_legacy(hwnd: HWND, title: &str) -> Option<PathBuf> {
     let title_w = window::wide(title);
     let mut display = vec![0u16; MAX_PATH as usize];
     let info = BROWSEINFOW {

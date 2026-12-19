@@ -487,6 +487,10 @@ impl App {
                 return;
             }
         }
+        if let Some(bounds) = window::bounds(self.hwnd, self.view.fullscreen, &self.placement) {
+            self.settings.window = Some(bounds);
+        }
+        let _ = self.settings.save();
         self.closing = true;
         if self.player.is_some() {
             self.send(&["quit"]);
@@ -654,7 +658,15 @@ impl App {
             return Err("Choose a local video file.".into());
         }
         if self.player.is_none() {
-            self.player = Some(unsafe { Player::new(self.hwnd, self.video, self.settings.hwdec)? });
+            self.player = Some(unsafe {
+                Player::new(
+                    self.hwnd,
+                    self.video,
+                    self.settings.hwdec,
+                    self.settings.volume,
+                    self.settings.muted,
+                )?
+            });
         }
         let player = self.player.as_ref().unwrap();
         player.send(&["loadfile", &path.to_string_lossy(), "replace"])?;
@@ -827,8 +839,16 @@ impl App {
                 Event::Speed(s) => v.speed = s,
                 Event::Paused(p) => v.paused = p,
                 Event::Ended(b) => v.ended = b,
-                Event::Volume(n) => v.volume = n,
-                Event::Muted(b) => v.muted = b,
+                Event::Volume(n) => {
+                    v.volume = n;
+                    if n.is_finite() {
+                        self.settings.volume = n.round().clamp(0.0, 100.0) as i32;
+                    }
+                }
+                Event::Muted(b) => {
+                    v.muted = b;
+                    self.settings.muted = b;
+                }
             }
         }
     }
@@ -964,9 +984,11 @@ fn main() {
     let settings = Settings::load();
     let view = View {
         mode: settings.export_mode,
+        volume: settings.volume as f64,
+        muted: settings.muted,
         ..Default::default()
     };
-    match window::create() {
+    match window::create(settings.window) {
         Ok((hwnd, video)) => App {
             hwnd,
             video,
