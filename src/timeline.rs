@@ -110,6 +110,41 @@ pub fn clock(seconds: f64, precise: bool) -> String {
     text
 }
 
+pub fn format_clip_length(seconds: f64) -> String {
+    let clamped = if seconds.is_finite() {
+        seconds.max(0.0)
+    } else {
+        0.0
+    };
+    let tenths = (clamped * 10.0).round() as u64;
+    if tenths < 600 {
+        format!("{}.{}s", tenths / 10, tenths % 10)
+    } else if tenths < 36_000 {
+        let mins = tenths / 600;
+        let rem = tenths % 600;
+        format!("{mins}m {}.{}s", rem / 10, rem % 10)
+    } else {
+        let total_secs = (tenths + 5) / 10;
+        format!(
+            "{}h {:02}m {:02}s",
+            total_secs / 3600,
+            total_secs / 60 % 60,
+            total_secs % 60
+        )
+    }
+}
+
+pub fn format_trim_summary(time: Timeline) -> String {
+    let start = time.start();
+    let end = time.end();
+    format!(
+        "{} – {}  ·  {}",
+        clock(start, true),
+        clock(end, true),
+        format_clip_length((end - start).max(0.0)),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,5 +199,36 @@ mod tests {
         assert_eq!(format_speed(1.25), "1.25×");
         assert_eq!(format_speed(2.5), "2.5×");
         assert_eq!(format_speed(4.0), "4×");
+    }
+
+    #[test]
+    fn clip_length_and_trim_summary_formatting() {
+        assert_eq!(format_clip_length(0.0), "0.0s");
+        assert_eq!(format_clip_length(-3.0), "0.0s");
+        assert_eq!(format_clip_length(f64::NAN), "0.0s");
+        assert_eq!(format_clip_length(32.7), "32.7s");
+        assert_eq!(format_clip_length(59.94), "59.9s");
+        assert_eq!(format_clip_length(59.96), "1m 0.0s");
+        assert_eq!(format_clip_length(132.7), "2m 12.7s");
+        assert_eq!(format_clip_length(3599.94), "59m 59.9s");
+        assert_eq!(format_clip_length(3599.96), "1h 00m 00s");
+        assert_eq!(format_clip_length(3912.0), "1h 05m 12s");
+
+        let mut t = Timeline::default();
+        t.set_duration(200.0);
+        assert!(t.mark(Edge::In, 12.4));
+        assert!(t.mark(Edge::Out, 45.1));
+        assert_eq!(format_trim_summary(t), "00:12.400 – 00:45.100  ·  32.7s");
+
+        assert!(t.mark(Edge::Out, 145.1));
+        assert_eq!(format_trim_summary(t), "00:12.400 – 02:25.100  ·  2m 12.7s");
+
+        let mut long = Timeline::default();
+        long.set_duration(5000.0);
+        assert!(long.mark(Edge::Out, 3912.0));
+        assert_eq!(
+            format_trim_summary(long),
+            "00:00.000 – 1:05:12.000  ·  1h 05m 12s"
+        );
     }
 }
