@@ -37,12 +37,24 @@ try {
     $out = Join-Path $root "dist\$name"
     New-Item -ItemType Directory -Force -Path $out | Out-Null
     $files = @("$targetDir\release\vane.exe", "$root\runtime\$Arch\libmpv-2.dll", "$root\README.md")
+    $files += @("$PSScriptRoot\Register-Vane.cmd", "$PSScriptRoot\Unregister-Vane.cmd", "$PSScriptRoot\Register-Vane.ps1", "$root\ARCHITECTURE.md")
     if ($WithFFmpeg) {
         $files += (Get-Command ffmpeg.exe -CommandType Application -ErrorAction Stop).Source
     }
     foreach ($file in $files) { Copy-Item -LiteralPath $file -Destination $out -Force }
     $members = foreach ($file in $files) { Join-Path $out (Split-Path $file -Leaf) }
+    $assets = Join-Path $out 'assets'
+    New-Item -ItemType Directory -Force -Path $assets | Out-Null
+    Copy-Item -LiteralPath "$root\assets\player.png" -Destination $assets -Force
     Compress-Archive -LiteralPath $members -DestinationPath "$out.zip" -Force
+    # Include only the documented screenshot, even if dist contains other files.
+    $zip = [IO.Compression.ZipFile]::Open("$out.zip", 'Update')
+    try {
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+            $zip, "$assets\player.png", 'assets/player.png')
+    } finally {
+        $zip.Dispose()
+    }
     Write-Output "$out\vane.exe"
     Write-Output "$out.zip"
 } finally {
