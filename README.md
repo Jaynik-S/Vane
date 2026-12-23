@@ -4,7 +4,7 @@
 
 **A native Windows video player built to scrub, trim, and export a clip without leaving playback.**
 
-[![Release](https://img.shields.io/badge/version-0.2.1-d4a259?style=flat-square)](https://github.com/Jaynik-S/Vane/releases/latest)
+[![Release](https://img.shields.io/badge/version-0.2.2-d4a259?style=flat-square)](https://github.com/Jaynik-S/Vane/releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011-3b3129?style=flat-square)](#getting-started)
 [![Architecture](https://img.shields.io/badge/arch-x64%20%7C%20ARM64-3b3129?style=flat-square)](#getting-started)
 
@@ -130,7 +130,7 @@ cargo test --locked
 
 ## License and Credits
 
-This repository has no separate root `LICENSE` file. Package metadata in [Cargo.toml](Cargo.toml) marks the crate as `publish = false` at version `0.2.1`.
+This repository has no separate root `LICENSE` file. Package metadata in [Cargo.toml](Cargo.toml) marks the crate as `publish = false` at version `0.2.2`.
 
 Vane builds on:
 - [windows-sys](https://github.com/microsoft/windows-rs) — Rust bindings for Windows APIs

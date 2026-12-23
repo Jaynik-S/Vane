@@ -48,7 +48,26 @@ jobs:
 
       - name: Build release package
         shell: powershell
+        env:
+          VANE_REQUIRE_RESOURCES: '1'
         run: .\scripts\Build.ps1 -Arch ${{ matrix.arch }}
+
+      - name: Verify embedded icon and file version
+        shell: powershell
+        run: |
+          $exe = "dist\vane-${{ matrix.arch }}.exe"
+          $info = (Get-Item -LiteralPath $exe).VersionInfo
+          $expected = (Get-Content Cargo.toml | Select-String '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          Write-Host "FileVersion=$($info.FileVersion) ProductVersion=$($info.ProductVersion) Description=$($info.FileDescription)"
+          if ($info.FileVersion -ne $expected) {
+            throw "Expected embedded FileVersion '$expected' in $exe, got '$($info.FileVersion)'"
+          }
+          Add-Type -AssemblyName System.Drawing
+          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path $exe).Path)
+          if (!$icon -or $icon.Width -le 0) {
+            throw "No icon extracted from $exe"
+          }
+          Write-Host "Icon=$($icon.Width)x$($icon.Height)"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
