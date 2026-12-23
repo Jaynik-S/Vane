@@ -38,6 +38,7 @@ Written in Rust with `windows-sys` and Windows GDI/GDI+, Vane embeds `libmpv` di
 | **Responsive speed control** | Reviewing recordings or finding an exact frame | Step speed with **S** / **D**, toggle a custom quick speed with **G**, step frame-by-frame with `,` / `.`, and reset to `1×` with **0** or **R** |
 | **Customizable shortcuts & settings** | Matching muscle memory from other players | Floating **Ctrl+,** settings panel with persisted preferences and conflict-swapping keybinds in `%APPDATA%\Vane\settings.ini` |
 | **Portable & non-intrusive** | Trying Vane without changing system defaults | Extract anywhere, optionally register in **Open with**, and remove cleanly with `Unregister-Vane.cmd` |
+| **Small in-place updates** | Staying current without re-downloading `libmpv` | Background release check on launch plus **Updates** in **Ctrl+,** — downloads only `vane.exe` (~0.6 MB) when `libmpv` is unchanged, or swaps the full ZIP when `libmpv` bumps |
 
 ## Getting Started
 

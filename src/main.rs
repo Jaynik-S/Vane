@@ -21,6 +21,7 @@ use vane::{
     settings::{BindAction, Settings, key_display},
     timeline::{Edge, RATES, Timeline, step_rate},
     ui::{Action, View},
+    update::{self, UpdateEvent, UpdateKind, UpdatePlan, UpdateState, format_bytes},
 };
 use window::wide;
 use windows_sys::{
@@ -59,6 +60,9 @@ struct App {
     export_rx: Option<std::sync::mpsc::Receiver<ExportEvent>>,
     export_cancel: Option<Arc<AtomicBool>>,
     close_after_export: bool,
+    update_state: UpdateState,
+    update_rx: Option<std::sync::mpsc::Receiver<UpdateEvent>>,
+    pending_restart: Option<PathBuf>,
     notice_transient: bool,
     wheel_delta: i32,
     placement: WINDOWPLACEMENT,
@@ -178,6 +182,135 @@ impl App {
         window::refresh(self.hwnd, &self.view);
     }
 
+    fn start_update_check(&mut self, manual: bool) {
+        if self.update_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let hwnd = self.hwnd as usize;
+        self.update_state = UpdateState::Checking;
+        self.update_rx = Some(rx);
+        std::thread::spawn(move || {
+            let result = update::check();
+            let _ = tx.send(UpdateEvent::CheckDone { manual, result });
+            unsafe {
+                PostMessageW(hwnd as HWND, WAKE, 0, 0);
+            }
+        });
+    }
+
+    fn start_update_install(&mut self, plan: UpdatePlan) {
+        if self.update_rx.is_some() {
+            return;
+        }
+        if self.view.exporting {
+            self.update_state =
+                UpdateState::Failed("Finish active export before updating.".into());
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let hwnd = self.hwnd as usize;
+        self.update_state = UpdateState::Installing(plan.clone());
+        self.update_rx = Some(rx);
+        std::thread::spawn(move || {
+            let result = update::install(&plan);
+            let _ = tx.send(UpdateEvent::InstallDone(result));
+            unsafe {
+                PostMessageW(hwnd as HWND, WAKE, 0, 0);
+            }
+        });
+    }
+
+    fn check_update(&mut self) {
+        let event = match self.update_rx.as_ref().map(|rx| rx.try_recv()) {
+            None | Some(Err(std::sync::mpsc::TryRecvError::Empty)) => return,
+            Some(Ok(ev)) => ev,
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                if matches!(self.update_state, UpdateState::Installing(_)) {
+                    UpdateEvent::InstallDone(Err("Update worker stopped.".into()))
+                } else {
+                    UpdateEvent::CheckDone {
+                        manual: true,
+                        result: Err("Update worker stopped.".into()),
+                    }
+                }
+            }
+        };
+        self.update_rx = None;
+        match event {
+            UpdateEvent::CheckDone { manual, result } => match result {
+                Ok(Some(plan)) => {
+                    let size = match plan.kind {
+                        UpdateKind::ExeOnly => format_bytes(plan.size),
+                        UpdateKind::FullZip => format!("Full {}", format_bytes(plan.size)),
+                    };
+                    let notice = format!("Update {} ready ({size}) — Ctrl+,", plan.version);
+                    self.update_state = UpdateState::Available(plan);
+                    if !self.view.exporting && !self.closing {
+                        self.set_transient_notice(notice, 6000);
+                    }
+                }
+                Ok(None) => self.update_state = UpdateState::UpToDate,
+                Err(e) => {
+                    self.update_state = if manual {
+                        UpdateState::Failed(e)
+                    } else {
+                        UpdateState::Idle
+                    };
+                }
+            },
+            UpdateEvent::InstallDone(result) => match result {
+                Ok(exe) => self.pending_restart = Some(exe),
+                Err(e) => {
+                    self.update_state = UpdateState::Failed(e.clone());
+                    if !self.view.exporting && !self.closing {
+                        self.set_transient_notice(e, 5000);
+                    }
+                }
+            },
+        }
+    }
+
+    fn handle_update_cmd(&mut self, cmd: Option<settings_panel::UpdateCmd>) -> (UpdateState, bool) {
+        self.check_update();
+        if let Some(cmd) = cmd {
+            match cmd {
+                settings_panel::UpdateCmd::Check => self.start_update_check(true),
+                settings_panel::UpdateCmd::Install => {
+                    if let UpdateState::Available(plan) = self.update_state.clone() {
+                        self.start_update_install(plan);
+                    }
+                }
+            }
+        }
+        (self.update_state.clone(), self.pending_restart.is_some())
+    }
+
+    fn finish_restart(&mut self) {
+        let Some(exe) = self.pending_restart.take() else {
+            return;
+        };
+        if let Some(bounds) = window::bounds(self.hwnd, self.view.fullscreen, &self.placement) {
+            self.settings.window = Some(bounds);
+        }
+        let _ = self.settings.save();
+        if let Err(e) = update::spawn_updated(&exe, self.file.as_deref()) {
+            self.update_state = UpdateState::Failed(e.clone());
+            unsafe {
+                MessageBoxW(self.hwnd, wide(&e).as_ptr(), w!("Update installed"), MB_ICONWARNING);
+            }
+            return;
+        }
+        self.closing = true;
+        if self.player.is_some() {
+            self.send(&["quit"]);
+        } else {
+            unsafe {
+                DestroyWindow(self.hwnd);
+            }
+        }
+    }
+
     fn open_settings(&mut self) {
         let anchor = window::layout(self.hwnd, &self.view)
             .buttons
@@ -185,14 +318,29 @@ impl App {
             .find_map(|&(action, rect)| (action == Action::Settings).then_some(rect));
         let hwnd = self.hwnd;
         let current = self.settings.clone();
-        settings_panel::show(hwnd, current, anchor, &mut |updated| {
-            self.apply_settings(updated.clone());
-        });
-        if self.view.fullscreen {
-            self.show_controls();
+        self.check_update();
+        let initial_update = self.update_state.clone();
+        let app = std::cell::RefCell::new(self);
+        settings_panel::show(
+            hwnd,
+            current,
+            initial_update,
+            anchor,
+            &mut |updated| {
+                app.borrow_mut().apply_settings(updated.clone());
+            },
+            &mut |cmd| app.borrow_mut().handle_update_cmd(cmd),
+        );
+        let this = app.into_inner();
+        if this.pending_restart.is_some() {
+            this.finish_restart();
+            return;
         }
-        self.sync_hover();
-        self.poll();
+        if this.view.fullscreen {
+            this.show_controls();
+        }
+        this.sync_hover();
+        this.poll();
     }
 
     fn set_export_mode(&mut self, mode: Mode) {
@@ -518,6 +666,17 @@ impl App {
     }
 
     fn close(&mut self) {
+        if matches!(self.update_state, UpdateState::Installing(_)) {
+            unsafe {
+                MessageBoxW(
+                    self.hwnd,
+                    wide("An update is currently being installed. Please wait a moment.").as_ptr(),
+                    w!("Update in progress"),
+                    MB_ICONINFORMATION,
+                );
+            }
+            return;
+        }
         if self.view.exporting {
             if self.close_after_export {
                 return;
@@ -860,6 +1019,11 @@ impl App {
 
     fn poll(&mut self) {
         self.check_export();
+        self.check_update();
+        if self.pending_restart.is_some() && !self.closing {
+            self.finish_restart();
+            return;
+        }
         while let Some(ev) = self.player.as_mut().and_then(Player::poll) {
             match ev {
                 Event::Loaded => self.clear_notice(),
@@ -1039,6 +1203,7 @@ impl App {
             }
             window::refresh(self.hwnd, &self.view);
         }
+        self.start_update_check(false);
         unsafe {
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -1052,6 +1217,7 @@ impl App {
 }
 
 fn main() {
+    update::cleanup_old_files();
     let _graphics = canvas::Graphics::start().expect("Windows GDI+ initialization failed");
     let settings = Settings::load();
     let view = View {
@@ -1074,6 +1240,9 @@ fn main() {
             export_rx: None,
             export_cancel: None,
             close_after_export: false,
+            update_state: UpdateState::Idle,
+            update_rx: None,
+            pending_restart: None,
             notice_transient: false,
             wheel_delta: 0,
             placement: WINDOWPLACEMENT::default(),

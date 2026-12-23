@@ -35,6 +35,12 @@ try {
     $name = "Vane-$Arch"
     if ($WithFFmpeg) { $name += '-with-ffmpeg' }
     $out = Join-Path $root "dist\$name"
+    $standaloneExe = $null
+    if (!$WithFFmpeg) {
+        $standaloneExe = Join-Path $root "dist\vane-$Arch.exe"
+        New-Item -ItemType Directory -Force -Path (Join-Path $root 'dist') | Out-Null
+        Copy-Item -LiteralPath "$targetDir\release\vane.exe" -Destination $standaloneExe -Force
+    }
     New-Item -ItemType Directory -Force -Path $out | Out-Null
     $files = @("$targetDir\release\vane.exe", "$root\runtime\$Arch\libmpv-2.dll", "$root\README.md")
     $files += @("$PSScriptRoot\Register-Vane.cmd", "$PSScriptRoot\Unregister-Vane.cmd", "$PSScriptRoot\Register-Vane.ps1", "$root\ARCHITECTURE.md")
@@ -57,6 +63,7 @@ try {
     }
     Write-Output "$out\vane.exe"
     Write-Output "$out.zip"
+    if ($standaloneExe) { Write-Output $standaloneExe }
 } finally {
     Pop-Location
     $env:Path = $oldPath

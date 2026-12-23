@@ -16,6 +16,7 @@ use vane::{
     },
     timeline::format_speed,
     ui::Rect,
+    update::{CURRENT_VERSION, UpdateKind, UpdateState, format_bytes},
 };
 use windows_sys::Win32::{
     Foundation::*,
@@ -24,7 +25,8 @@ use windows_sys::Win32::{
 };
 
 const WIDTH: f32 = 342.;
-const HEIGHT: f32 = 384.;
+const HEIGHT: f32 = 444.;
+const UPDATE_TIMER_ID: usize = 1;
 const RIGHT_X: f32 = 204.;
 const RIGHT_W: f32 = 120.;
 const CTRL_H: f32 = 24.;
@@ -81,8 +83,15 @@ enum Control {
     FolderPick,
     FolderClear,
     Hwdec,
+    Update,
     Bind(BindAction),
     Reset,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UpdateCmd {
+    Check,
+    Install,
 }
 
 const STEPPER_CONTROLS: [(Control, Control); 4] = [
@@ -126,6 +135,7 @@ struct GeneralLayout {
     folder_pick: Rect,
     folder_clear: Option<Rect>,
     hwdec: Rect,
+    update_btn: Rect,
 }
 
 enum BodyLayout {
@@ -172,6 +182,7 @@ impl PanelLayout {
                     folder_clear: has_export_dir
                         .then(|| rect(RIGHT_X + RIGHT_W - 22., folder_top, 22., CTRL_H)),
                     hwdec: rect(RIGHT_X + RIGHT_W - 38., hw_top, 38., 20.),
+                    update_btn: rect(RIGHT_X + RIGHT_W - 86., 380., 86., CTRL_H),
                 })
             }
             Tab::Shortcuts => BodyLayout::Shortcuts(std::array::from_fn(|i| {
@@ -185,7 +196,7 @@ impl PanelLayout {
             tab_general,
             tab_shortcuts,
             body,
-            reset: rect(18., 356., 118., 22.),
+            reset: rect(18., 416., 118., 22.),
         }
     }
 
@@ -216,6 +227,7 @@ impl PanelLayout {
                     (ModePrecise, g.mode_precise),
                     (FolderPick, g.folder_pick),
                     (Hwdec, g.hwdec),
+                    (Update, g.update_btn),
                 ] {
                     if rect.contains(x, y) {
                         return Some(ctrl);
@@ -255,7 +267,10 @@ struct PanelState<'a> {
     done: bool,
     picking_folder: bool,
     scale: f32,
+    update_state: UpdateState,
+    timer_active: bool,
     on_change: &'a mut dyn FnMut(&Settings),
+    on_update: &'a mut dyn FnMut(Option<UpdateCmd>) -> (UpdateState, bool),
 }
 
 impl PanelState<'_> {
@@ -533,6 +548,118 @@ impl PanelState<'_> {
             c.rounded(sw, 10., if sw_hot { PILL_HOT } else { SWITCH_OFF });
             c.circle(sw.x + 10., sw.y + 10., 6.5, SWITCH_KNOB_OFF);
         }
+
+        c.line([(14., 350.), (WIDTH - 14., 350.)], 1.0, DIVIDER);
+        c.text_aligned(
+            Rect {
+                x: 18.,
+                y: 359.,
+                w: 140.,
+                h: 16.,
+            },
+            "UPDATES",
+            10.,
+            600,
+            SECTION,
+            DT_LEFT,
+        );
+        c.text_aligned(
+            Rect {
+                x: 18.,
+                y: 375.,
+                w: 204.,
+                h: 18.,
+            },
+            format!("Version {CURRENT_VERSION}"),
+            13.,
+            500,
+            LABEL,
+            DT_LEFT,
+        );
+        let (sub_text, sub_col, btn_label, btn_enabled, btn_accent) = match &self.update_state {
+            UpdateState::Idle => ("Checks on launch".into(), FAINT, "Check", true, false),
+            UpdateState::Checking => ("Checking…".into(), HINT, "Checking…", false, false),
+            UpdateState::UpToDate => ("Up to date".into(), HINT, "Check", true, false),
+            UpdateState::Available(plan) => {
+                let size = match plan.kind {
+                    UpdateKind::ExeOnly => format_bytes(plan.size),
+                    UpdateKind::FullZip => format!("Full {}", format_bytes(plan.size)),
+                };
+                (
+                    format!("{} ready · {size}", plan.version),
+                    BRASS,
+                    "Update",
+                    true,
+                    true,
+                )
+            }
+            UpdateState::Installing(plan) => (
+                format!("Installing {}…", plan.version),
+                BRASS,
+                "Installing…",
+                false,
+                true,
+            ),
+            UpdateState::Failed(err) => {
+                let short = if err.chars().count() > 36 {
+                    let prefix: String = err.chars().take(35).collect();
+                    format!("{prefix}…")
+                } else {
+                    err.clone()
+                };
+                (short, HINT, "Retry", true, false)
+            }
+        };
+        c.text_aligned(
+            Rect {
+                x: 18.,
+                y: 393.,
+                w: 214.,
+                h: 15.,
+            },
+            sub_text,
+            11.,
+            400,
+            sub_col,
+            DT_LEFT,
+        );
+        let ub = layout.update_btn;
+        let ub_hot = btn_enabled && self.hover == Some(Update);
+        if btn_accent {
+            c.rounded(ub, 5.5, if ub_hot { RECORDING_BG } else { ACTIVE_BG });
+            c.rounded_stroke(
+                Rect {
+                    x: ub.x + 0.5,
+                    y: ub.y + 0.5,
+                    w: ub.w - 1.,
+                    h: ub.h - 1.,
+                },
+                5.5,
+                1.0,
+                if ub_hot {
+                    RECORDING_BORDER
+                } else {
+                    ACTIVE_BORDER
+                },
+            );
+        } else {
+            c.rounded(ub, 5.5, if ub_hot { PILL_HOT } else { PILL_IDLE });
+        }
+        c.text(
+            ub,
+            btn_label,
+            12.,
+            if btn_accent { 600 } else { 500 },
+            if !btn_enabled {
+                DISABLED
+            } else if ub_hot {
+                BRASS_HOT
+            } else if btn_accent {
+                BRASS
+            } else {
+                FG
+            },
+        );
     }
 
     fn paint_shortcuts(&self, c: &mut Canvas, keycaps: &[(BindAction, Rect)]) {
@@ -660,7 +787,7 @@ impl PanelState<'_> {
             }
 
             // Footer.
-            c.line([(14., 353.), (WIDTH - 14., 353.)], 1.0, DIVIDER);
+            c.line([(14., 413.), (WIDTH - 14., 413.)], 1.0, DIVIDER);
             let reset_hot = self.hover == Some(Reset);
             let reset_label = match self.tab {
                 Tab::General => "Reset defaults",
@@ -684,7 +811,7 @@ impl PanelState<'_> {
             c.text_aligned(
                 Rect {
                     x: 164.,
-                    y: 356.,
+                    y: 416.,
                     w: 160.,
                     h: 22.,
                 },
@@ -740,6 +867,23 @@ impl PanelState<'_> {
             }
             FolderClear => self.settings.export_dir = None,
             Hwdec => self.settings.hwdec = !self.settings.hwdec,
+            Update => {
+                let cmd = match self.update_state {
+                    UpdateState::Available(_) => Some(UpdateCmd::Install),
+                    UpdateState::Checking | UpdateState::Installing(_) => None,
+                    _ => Some(UpdateCmd::Check),
+                };
+                if let Some(cmd) = cmd {
+                    let (next, close) = (self.on_update)(Some(cmd));
+                    self.update_state = next;
+                    self.sync_update_timer(hwnd);
+                    if close {
+                        self.done = true;
+                        return;
+                    }
+                }
+                changed = false;
+            }
             Bind(action) => {
                 self.recording = if self.recording == Some(action) {
                     None
@@ -776,6 +920,21 @@ impl PanelState<'_> {
             InvalidateRect(hwnd, null(), 0);
         }
     }
+    fn sync_update_timer(&mut self, hwnd: HWND) {
+        let busy = matches!(
+            self.update_state,
+            UpdateState::Checking | UpdateState::Installing(_)
+        );
+        unsafe {
+            if busy && !self.timer_active {
+                SetTimer(hwnd, UPDATE_TIMER_ID, 120, None);
+                self.timer_active = true;
+            } else if !busy && self.timer_active {
+                KillTimer(hwnd, UPDATE_TIMER_ID);
+                self.timer_active = false;
+            }
+        }
+    }
 }
 
 impl popup::PopupHandler for PanelState<'_> {
@@ -794,7 +953,21 @@ impl popup::PopupHandler for PanelState<'_> {
     fn handle_message(&mut self, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         unsafe {
             match msg {
-                WM_PAINT => self.paint(hwnd),
+                WM_PAINT => {
+                    self.sync_update_timer(hwnd);
+                    self.paint(hwnd);
+                }
+                WM_TIMER if w == UPDATE_TIMER_ID => {
+                    let (next, close) = (self.on_update)(None);
+                    let updated = next != self.update_state;
+                    self.update_state = next;
+                    self.sync_update_timer(hwnd);
+                    if close {
+                        self.done = true;
+                    } else if updated {
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                }
                 WM_SETCURSOR if l as u16 == HTCLIENT as u16 => {
                     let icon = if self.hover.is_some() {
                         IDC_HAND
@@ -860,8 +1033,10 @@ impl popup::PopupHandler for PanelState<'_> {
 pub fn show(
     hwnd: HWND,
     initial: Settings,
+    initial_update: UpdateState,
     anchor: Option<Rect>,
     on_change: &mut dyn FnMut(&Settings),
+    on_update: &mut dyn FnMut(Option<UpdateCmd>) -> (UpdateState, bool),
 ) {
     let scale = window::scale(hwnd);
     let pw = (WIDTH * scale).round() as i32;
@@ -898,7 +1073,10 @@ pub fn show(
         done: false,
         picking_folder: false,
         scale,
+        update_state: initial_update,
+        timer_active: false,
         on_change,
+        on_update,
     };
     popup::run(hwnd, pos, (pw, ph), &mut state);
 }
@@ -947,6 +1125,7 @@ mod tests {
             assert_hit_center(&layout, g.mode_precise, Control::ModePrecise);
             assert_hit_center(&layout, g.folder_pick, Control::FolderPick);
             assert_hit_center(&layout, g.hwdec, Control::Hwdec);
+            assert_hit_center(&layout, g.update_btn, Control::Update);
 
             assert_eq!(g.folder_clear.is_some(), has_export_dir);
             if let Some(clear) = g.folder_clear {
