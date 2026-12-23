@@ -144,7 +144,7 @@ impl Player {
             return Err("Could not create the playback engine.".into());
         }
         let player = Self { api, handle };
-        let wid = (video as usize as u32).to_string();
+        let wid = (video as isize).to_string();
         for (key, value) in [
             ("wid", wid.as_str()),
             ("config", "no"),

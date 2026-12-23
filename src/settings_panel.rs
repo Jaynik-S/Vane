@@ -1,9 +1,13 @@
 //! Compact, Sundial-styled floating settings panel with General and Shortcuts tabs.
-use crate::{canvas::Canvas, dialog, window};
+use crate::{
+    canvas::Canvas,
+    dialog,
+    popup::{self, BG, BRASS, FG},
+    window,
+};
 use std::{
     path::Path,
     ptr::{null, null_mut},
-    sync::OnceLock,
 };
 use vane::{
     export::Mode,
@@ -13,14 +17,10 @@ use vane::{
     timeline::format_speed,
     ui::Rect,
 };
-use windows_sys::{
-    Win32::{
-        Foundation::*,
-        Graphics::{Dwm::*, Gdi::*},
-        System::LibraryLoader::GetModuleHandleW,
-        UI::{Controls::WM_MOUSELEAVE, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
-    },
-    core::w,
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    UI::{Controls::WM_MOUSELEAVE, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
 const WIDTH: f32 = 342.;
@@ -34,18 +34,12 @@ const KEY_H: f32 = 21.;
 const KEY_START_Y: f32 = 50.;
 const KEY_PITCH: f32 = 25.;
 
-const BG: u32 = 0xff1c100b;
-const SILK: [(f32, u32); 3] = [(0.0, 0xff22140d), (0.5, 0xff200e14), (1.0, 0xff32180d)];
-const SHEEN: [(f32, u32); 2] = [(0.0, 0x18ffd29a), (1.0, 0x00ffd29a)];
-const BORDER: u32 = 0x48ffd29a;
 const DIVIDER: u32 = 0x20ffd29a;
 
-const FG: u32 = 0xfffff7e8;
 const LABEL: u32 = 0xfff0e4d4;
 const SECTION: u32 = 0xffa88d73;
 const HINT: u32 = 0xff9b846f;
 const FAINT: u32 = 0xff7c6756;
-const BRASS: u32 = 0xffffd29a;
 const BRASS_HOT: u32 = 0xffffebb8;
 const DISABLED: u32 = 0x55b39e8a;
 
@@ -69,7 +63,7 @@ enum Tab {
     Shortcuts,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Control {
     Close,
     TabGeneral,
@@ -91,40 +85,151 @@ enum Control {
     Reset,
 }
 
+const STEPPER_CONTROLS: [(Control, Control); 4] = [
+    (Control::SeekDown, Control::SeekUp),
+    (Control::QuickDown, Control::QuickUp),
+    (Control::StepDown, Control::StepUp),
+    (Control::VolDown, Control::VolUp),
+];
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect { x, y, w, h }
+}
+
 fn row_y(section_start: f32, index: usize) -> f32 {
     section_start + index as f32 * 33.
 }
 
-fn stepper_rects(y: f32) -> (Rect, Rect, Rect) {
-    let top = y + (32. - CTRL_H) / 2.;
-    let minus = Rect {
-        x: RIGHT_X,
-        y: top,
-        w: 24.,
-        h: CTRL_H,
-    };
-    let value = Rect {
-        x: RIGHT_X + 24.,
-        y: top,
-        w: RIGHT_W - 48.,
-        h: CTRL_H,
-    };
-    let plus = Rect {
-        x: RIGHT_X + RIGHT_W - 24.,
-        y: top,
-        w: 24.,
-        h: CTRL_H,
-    };
-    (minus, value, plus)
+#[derive(Clone, Copy)]
+struct StepperRects {
+    minus: Rect,
+    value: Rect,
+    plus: Rect,
 }
 
-fn keycap_rect(index: usize) -> Rect {
-    let y = KEY_START_Y + index as f32 * KEY_PITCH + (KEY_PITCH - KEY_H) / 2.;
-    Rect {
-        x: KEY_X,
-        y,
-        w: KEY_W,
-        h: KEY_H,
+impl StepperRects {
+    fn at(y: f32) -> Self {
+        let top = y + (32. - CTRL_H) / 2.;
+        Self {
+            minus: rect(RIGHT_X, top, 24., CTRL_H),
+            value: rect(RIGHT_X + 24., top, RIGHT_W - 48., CTRL_H),
+            plus: rect(RIGHT_X + RIGHT_W - 24., top, 24., CTRL_H),
+        }
+    }
+}
+
+struct GeneralLayout {
+    steppers: [StepperRects; 4],
+    mode_track: Rect,
+    mode_fast: Rect,
+    mode_precise: Rect,
+    folder_pick: Rect,
+    folder_clear: Option<Rect>,
+    hwdec: Rect,
+}
+
+enum BodyLayout {
+    General(GeneralLayout),
+    Shortcuts([(BindAction, Rect); BindAction::ALL.len()]),
+}
+
+/// Single source of truth for settings panel control geometry, shared by
+/// painting and hit-testing.
+struct PanelLayout {
+    close: Rect,
+    tab_track: Rect,
+    tab_general: Rect,
+    tab_shortcuts: Rect,
+    body: BodyLayout,
+    reset: Rect,
+}
+
+impl PanelLayout {
+    fn new(tab: Tab, has_export_dir: bool) -> Self {
+        let tab_general = rect(126., 11., 72., 24.);
+        let tab_shortcuts = rect(tab_general.x + tab_general.w, 11., 80., 24.);
+        let tab_track = rect(tab_general.x, 11., tab_general.w + tab_shortcuts.w, 24.);
+        let body = match tab {
+            Tab::General => {
+                let mode_top = row_y(242., 0) + (32. - CTRL_H) / 2.;
+                let folder_top = row_y(242., 1) + (32. - CTRL_H) / 2.;
+                let hw_top = row_y(242., 2) + (32. - 20.) / 2.;
+                BodyLayout::General(GeneralLayout {
+                    steppers: std::array::from_fn(|i| StepperRects::at(row_y(72., i))),
+                    mode_track: rect(RIGHT_X, mode_top, RIGHT_W, CTRL_H),
+                    mode_fast: rect(RIGHT_X, mode_top, RIGHT_W / 2., CTRL_H),
+                    mode_precise: rect(RIGHT_X + RIGHT_W / 2., mode_top, RIGHT_W / 2., CTRL_H),
+                    folder_pick: rect(
+                        RIGHT_X,
+                        folder_top,
+                        if has_export_dir {
+                            RIGHT_W - 26.
+                        } else {
+                            RIGHT_W
+                        },
+                        CTRL_H,
+                    ),
+                    folder_clear: has_export_dir
+                        .then(|| rect(RIGHT_X + RIGHT_W - 22., folder_top, 22., CTRL_H)),
+                    hwdec: rect(RIGHT_X + RIGHT_W - 38., hw_top, 38., 20.),
+                })
+            }
+            Tab::Shortcuts => BodyLayout::Shortcuts(std::array::from_fn(|i| {
+                let y = KEY_START_Y + i as f32 * KEY_PITCH + (KEY_PITCH - KEY_H) / 2.;
+                (BindAction::ALL[i], rect(KEY_X, y, KEY_W, KEY_H))
+            })),
+        };
+        Self {
+            close: Rect::centered(WIDTH - 22., 23., 24., 24.),
+            tab_track,
+            tab_general,
+            tab_shortcuts,
+            body,
+            reset: rect(18., 356., 118., 22.),
+        }
+    }
+
+    fn hit(&self, x: f32, y: f32) -> Option<Control> {
+        use Control::*;
+        for (ctrl, rect) in [
+            (Close, self.close),
+            (TabGeneral, self.tab_general),
+            (TabShortcuts, self.tab_shortcuts),
+            (Reset, self.reset),
+        ] {
+            if rect.contains(x, y) {
+                return Some(ctrl);
+            }
+        }
+        match &self.body {
+            BodyLayout::General(g) => {
+                for (stepper, (down, up)) in g.steppers.iter().zip(STEPPER_CONTROLS) {
+                    if stepper.minus.contains(x, y) {
+                        return Some(down);
+                    }
+                    if stepper.plus.contains(x, y) {
+                        return Some(up);
+                    }
+                }
+                for (ctrl, rect) in [
+                    (ModeFast, g.mode_fast),
+                    (ModePrecise, g.mode_precise),
+                    (FolderPick, g.folder_pick),
+                    (Hwdec, g.hwdec),
+                ] {
+                    if rect.contains(x, y) {
+                        return Some(ctrl);
+                    }
+                }
+                g.folder_clear
+                    .filter(|r| r.contains(x, y))
+                    .map(|_| FolderClear)
+            }
+            BodyLayout::Shortcuts(keys) => keys
+                .iter()
+                .find(|(_, r)| r.contains(x, y))
+                .map(|(a, _)| Bind(*a)),
+        }
     }
 }
 
@@ -154,146 +259,25 @@ struct PanelState<'a> {
 }
 
 impl PanelState<'_> {
-    fn targets(&self) -> Vec<(Control, Rect)> {
-        use Control::*;
-        let mut out = Vec::with_capacity(20);
-        out.push((Close, Rect::centered(WIDTH - 22., 23., 24., 24.)));
-        out.push((
-            TabGeneral,
-            Rect {
-                x: 126.,
-                y: 11.,
-                w: 72.,
-                h: 24.,
-            },
-        ));
-        out.push((
-            TabShortcuts,
-            Rect {
-                x: 198.,
-                y: 11.,
-                w: 80.,
-                h: 24.,
-            },
-        ));
-
-        match self.tab {
-            Tab::General => {
-                for (i, (down, up)) in [
-                    (SeekDown, SeekUp),
-                    (QuickDown, QuickUp),
-                    (StepDown, StepUp),
-                    (VolDown, VolUp),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let (m, _, p) = stepper_rects(row_y(72., i));
-                    out.push((down, m));
-                    out.push((up, p));
-                }
-
-                let mode_top = row_y(242., 0) + (32. - CTRL_H) / 2.;
-                out.push((
-                    ModeFast,
-                    Rect {
-                        x: RIGHT_X,
-                        y: mode_top,
-                        w: RIGHT_W / 2.,
-                        h: CTRL_H,
-                    },
-                ));
-                out.push((
-                    ModePrecise,
-                    Rect {
-                        x: RIGHT_X + RIGHT_W / 2.,
-                        y: mode_top,
-                        w: RIGHT_W / 2.,
-                        h: CTRL_H,
-                    },
-                ));
-
-                let folder_top = row_y(242., 1) + (32. - CTRL_H) / 2.;
-                if self.settings.export_dir.is_some() {
-                    out.push((
-                        FolderPick,
-                        Rect {
-                            x: RIGHT_X,
-                            y: folder_top,
-                            w: RIGHT_W - 26.,
-                            h: CTRL_H,
-                        },
-                    ));
-                    out.push((
-                        FolderClear,
-                        Rect {
-                            x: RIGHT_X + RIGHT_W - 22.,
-                            y: folder_top,
-                            w: 22.,
-                            h: CTRL_H,
-                        },
-                    ));
-                } else {
-                    out.push((
-                        FolderPick,
-                        Rect {
-                            x: RIGHT_X,
-                            y: folder_top,
-                            w: RIGHT_W,
-                            h: CTRL_H,
-                        },
-                    ));
-                }
-
-                let hw_top = row_y(242., 2) + (32. - 20.) / 2.;
-                out.push((
-                    Hwdec,
-                    Rect {
-                        x: RIGHT_X + RIGHT_W - 38.,
-                        y: hw_top,
-                        w: 38.,
-                        h: 20.,
-                    },
-                ));
-            }
-            Tab::Shortcuts => {
-                for (i, action) in BindAction::ALL.into_iter().enumerate() {
-                    out.push((Bind(action), keycap_rect(i)));
-                }
-            }
-        }
-
-        out.push((
-            Reset,
-            Rect {
-                x: 16.,
-                y: 356.,
-                w: 112.,
-                h: 22.,
-            },
-        ));
-        out
+    fn layout(&self) -> PanelLayout {
+        PanelLayout::new(self.tab, self.settings.export_dir.is_some())
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<Control> {
-        self.targets()
-            .into_iter()
-            .find(|(_, r)| r.contains(x, y))
-            .map(|(c, _)| c)
+        self.layout().hit(x, y)
     }
 
     fn draw_stepper(
         &self,
         c: &mut Canvas,
-        y: f32,
+        rects: StepperRects,
         value: String,
         controls: (Control, Control),
         enabled: (bool, bool),
     ) {
-        let (m, v, p) = stepper_rects(y);
         for (ctrl, rect, active, plus) in [
-            (controls.0, m, enabled.0, false),
-            (controls.1, p, enabled.1, true),
+            (controls.0, rects.minus, enabled.0, false),
+            (controls.1, rects.plus, enabled.1, true),
         ] {
             let hot = active && self.hover == Some(ctrl);
             c.rounded(rect, 5., if hot { PILL_HOT } else { PILL_IDLE });
@@ -310,10 +294,10 @@ impl PanelState<'_> {
                 c.line([(cx, cy - 4.2), (cx, cy + 4.2)], 1.5, col);
             }
         }
-        c.text(v, value, 13., 600, BRASS);
+        c.text(rects.value, value, 13., 600, BRASS);
     }
 
-    fn paint_general(&self, c: &mut Canvas) {
+    fn paint_general(&self, c: &mut Canvas, layout: &GeneralLayout) {
         use Control::*;
         let keys = self.settings.keys;
         c.text_aligned(
@@ -377,46 +361,44 @@ impl PanelState<'_> {
                 DT_RIGHT,
             );
         }
-        self.draw_stepper(
-            c,
-            row_y(72., 0),
-            format_seconds(self.settings.seek_step),
-            (SeekDown, SeekUp),
+        let steppers = [
             (
-                self.settings.seek_step > SEEK_STEPS[0] + 0.001,
-                self.settings.seek_step < *SEEK_STEPS.last().unwrap() - 0.001,
+                format_seconds(self.settings.seek_step),
+                (
+                    self.settings.seek_step > SEEK_STEPS[0] + 0.001,
+                    self.settings.seek_step < *SEEK_STEPS.last().unwrap() - 0.001,
+                ),
             ),
-        );
-        self.draw_stepper(
-            c,
-            row_y(72., 1),
-            format_speed(self.settings.quick_speed),
-            (QuickDown, QuickUp),
             (
-                self.settings.quick_speed > 0.26,
-                self.settings.quick_speed < 3.99,
+                format_speed(self.settings.quick_speed),
+                (
+                    self.settings.quick_speed > 0.26,
+                    self.settings.quick_speed < 3.99,
+                ),
             ),
-        );
-        self.draw_stepper(
-            c,
-            row_y(72., 2),
-            format_speed(self.settings.speed_step),
-            (StepDown, StepUp),
             (
-                self.settings.speed_step > SPEED_STEPS[0] + 0.001,
-                self.settings.speed_step < *SPEED_STEPS.last().unwrap() - 0.001,
+                format_speed(self.settings.speed_step),
+                (
+                    self.settings.speed_step > SPEED_STEPS[0] + 0.001,
+                    self.settings.speed_step < *SPEED_STEPS.last().unwrap() - 0.001,
+                ),
             ),
-        );
-        self.draw_stepper(
-            c,
-            row_y(72., 3),
-            format!("{}%", self.settings.volume_step),
-            (VolDown, VolUp),
             (
-                self.settings.volume_step > VOLUME_STEPS[0],
-                self.settings.volume_step < *VOLUME_STEPS.last().unwrap(),
+                format!("{}%", self.settings.volume_step),
+                (
+                    self.settings.volume_step > VOLUME_STEPS[0],
+                    self.settings.volume_step < *VOLUME_STEPS.last().unwrap(),
+                ),
             ),
-        );
+        ];
+        for ((rects, controls), (value, enabled)) in layout
+            .steppers
+            .into_iter()
+            .zip(STEPPER_CONTROLS)
+            .zip(steppers)
+        {
+            self.draw_stepper(c, rects, value, controls, enabled);
+        }
 
         c.line([(14., 214.), (WIDTH - 14., 214.)], 1.0, DIVIDER);
 
@@ -453,32 +435,11 @@ impl PanelState<'_> {
             );
         }
 
-        let mode_top = row_y(242., 0) + (32. - CTRL_H) / 2.;
-        c.rounded(
-            Rect {
-                x: RIGHT_X,
-                y: mode_top,
-                w: RIGHT_W,
-                h: CTRL_H,
-            },
-            6.,
-            PILL_IDLE,
-        );
-        for (ctrl, mode, x, text) in [
-            (ModeFast, Mode::Fast, RIGHT_X, "Fast"),
-            (
-                ModePrecise,
-                Mode::Precise,
-                RIGHT_X + RIGHT_W / 2.,
-                "Precise",
-            ),
+        c.rounded(layout.mode_track, 6., PILL_IDLE);
+        for (ctrl, mode, r, text) in [
+            (ModeFast, Mode::Fast, layout.mode_fast, "Fast"),
+            (ModePrecise, Mode::Precise, layout.mode_precise, "Precise"),
         ] {
-            let r = Rect {
-                x,
-                y: mode_top,
-                w: RIGHT_W / 2.,
-                h: CTRL_H,
-            };
             let active = self.settings.export_mode == mode;
             let hot = self.hover == Some(ctrl);
             if active {
@@ -512,14 +473,8 @@ impl PanelState<'_> {
             );
         }
 
-        let folder_top = row_y(242., 1) + (32. - CTRL_H) / 2.;
-        let has_dir = self.settings.export_dir.is_some();
-        let pick_r = Rect {
-            x: RIGHT_X,
-            y: folder_top,
-            w: if has_dir { RIGHT_W - 26. } else { RIGHT_W },
-            h: CTRL_H,
-        };
+        let has_dir = layout.folder_clear.is_some();
+        let pick_r = layout.folder_pick;
         let pick_hot = self.hover == Some(FolderPick);
         c.rounded(pick_r, 5.5, if pick_hot { PILL_HOT } else { PILL_IDLE });
         let dir_text = self
@@ -546,13 +501,7 @@ impl PanelState<'_> {
                 HINT
             },
         );
-        if has_dir {
-            let clr = Rect {
-                x: RIGHT_X + RIGHT_W - 22.,
-                y: folder_top,
-                w: 22.,
-                h: CTRL_H,
-            };
+        if let Some(clr) = layout.folder_clear {
             let clr_hot = self.hover == Some(FolderClear);
             c.rounded(clr, 5.5, if clr_hot { PILL_HOT } else { PILL_IDLE });
             let (x, y) = clr.center();
@@ -561,13 +510,7 @@ impl PanelState<'_> {
             c.line([(x + 3.4, y - 3.4), (x - 3.4, y + 3.4)], 1.4, col);
         }
 
-        let hw_top = row_y(242., 2) + (32. - 20.) / 2.;
-        let sw = Rect {
-            x: RIGHT_X + RIGHT_W - 38.,
-            y: hw_top,
-            w: 38.,
-            h: 20.,
-        };
+        let sw = layout.hwdec;
         let sw_hot = self.hover == Some(Hwdec);
         if self.settings.hwdec {
             c.rounded(sw, 10., if sw_hot { SWITCH_ON_HOT } else { SWITCH_ON });
@@ -592,8 +535,8 @@ impl PanelState<'_> {
         }
     }
 
-    fn paint_shortcuts(&self, c: &mut Canvas) {
-        for (i, action) in BindAction::ALL.into_iter().enumerate() {
+    fn paint_shortcuts(&self, c: &mut Canvas, keycaps: &[(BindAction, Rect)]) {
+        for (i, &(action, r)) in keycaps.iter().enumerate() {
             let y = KEY_START_Y + i as f32 * KEY_PITCH;
             c.text_aligned(
                 Rect {
@@ -608,7 +551,6 @@ impl PanelState<'_> {
                 LABEL,
                 DT_LEFT,
             );
-            let r = keycap_rect(i);
             let rec = self.recording == Some(action);
             let hot = self.hover == Some(Control::Bind(action));
             let (bg, border, fg) = if rec {
@@ -641,38 +583,9 @@ impl PanelState<'_> {
 
     fn paint(&self, hwnd: HWND) {
         use Control::*;
+        let layout = self.layout();
         Canvas::paint(hwnd, WIDTH, HEIGHT, 0., self.scale, BG, |c| {
-            c.gradient_rect(
-                Rect {
-                    x: 0.,
-                    y: 0.,
-                    w: WIDTH,
-                    h: HEIGHT,
-                },
-                false,
-                &SILK,
-            );
-            c.gradient_rect(
-                Rect {
-                    x: 0.,
-                    y: 0.,
-                    w: WIDTH,
-                    h: 22.,
-                },
-                true,
-                &SHEEN,
-            );
-            c.rounded_stroke(
-                Rect {
-                    x: 0.5,
-                    y: 0.5,
-                    w: WIDTH - 1.,
-                    h: HEIGHT - 1.,
-                },
-                7.5,
-                1.0,
-                BORDER,
-            );
+            popup::paint_surface(c, WIDTH, HEIGHT, 22.);
 
             // Header with segmented General / Shortcuts tabs.
             c.text_aligned(
@@ -688,26 +601,16 @@ impl PanelState<'_> {
                 FG,
                 DT_LEFT,
             );
-            c.rounded(
-                Rect {
-                    x: 126.,
-                    y: 11.,
-                    w: 152.,
-                    h: 24.,
-                },
-                6.,
-                PILL_IDLE,
-            );
-            for (ctrl, tab, x, w, title) in [
-                (TabGeneral, Tab::General, 126., 72., "General"),
-                (TabShortcuts, Tab::Shortcuts, 198., 80., "Shortcuts"),
+            c.rounded(layout.tab_track, 6., PILL_IDLE);
+            for (ctrl, tab, r, title) in [
+                (TabGeneral, Tab::General, layout.tab_general, "General"),
+                (
+                    TabShortcuts,
+                    Tab::Shortcuts,
+                    layout.tab_shortcuts,
+                    "Shortcuts",
+                ),
             ] {
-                let r = Rect {
-                    x,
-                    y: 11.,
-                    w,
-                    h: 24.,
-                };
                 let active = self.tab == tab;
                 let hot = self.hover == Some(ctrl);
                 if active {
@@ -741,20 +644,19 @@ impl PanelState<'_> {
                 );
             }
 
-            let close_r = Rect::centered(WIDTH - 22., 23., 24., 24.);
             let close_hot = self.hover == Some(Close);
             if close_hot {
-                c.rounded(close_r, 5., PILL_HOT);
+                c.rounded(layout.close, 5., PILL_HOT);
             }
-            let (cx, cy) = close_r.center();
+            let (cx, cy) = layout.close.center();
             let close_col = if close_hot { BRASS_HOT } else { HINT };
             c.line([(cx - 4.2, cy - 4.2), (cx + 4.2, cy + 4.2)], 1.5, close_col);
             c.line([(cx + 4.2, cy - 4.2), (cx - 4.2, cy + 4.2)], 1.5, close_col);
             c.line([(14., 44.), (WIDTH - 14., 44.)], 1.0, DIVIDER);
 
-            match self.tab {
-                Tab::General => self.paint_general(c),
-                Tab::Shortcuts => self.paint_shortcuts(c),
+            match &layout.body {
+                BodyLayout::General(g) => self.paint_general(c, g),
+                BodyLayout::Shortcuts(keys) => self.paint_shortcuts(c, keys),
             }
 
             // Footer.
@@ -765,12 +667,7 @@ impl PanelState<'_> {
                 Tab::Shortcuts => "Reset shortcuts",
             };
             c.text_aligned(
-                Rect {
-                    x: 18.,
-                    y: 356.,
-                    w: 118.,
-                    h: 22.,
-                },
+                layout.reset,
                 reset_label,
                 11.5,
                 500,
@@ -868,94 +765,83 @@ impl PanelState<'_> {
     }
 }
 
-unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    unsafe {
-        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PanelState<'_>;
-        if ptr.is_null() {
-            return DefWindowProcW(hwnd, msg, w, l);
-        }
-        let state = &mut *ptr;
-        match msg {
-            WM_ERASEBKGND => return 1,
-            WM_PAINT => state.paint(hwnd),
-            WM_SETCURSOR if l as u16 == HTCLIENT as u16 => {
-                let icon = if state.hover.is_some() {
-                    IDC_HAND
-                } else {
-                    IDC_ARROW
-                };
-                SetCursor(LoadCursorW(null_mut(), icon));
-                return 1;
-            }
-            WM_MOUSEMOVE => {
-                let x = l as i16 as f32 / state.scale;
-                let y = (l >> 16) as i16 as f32 / state.scale;
-                let hit = state.hit(x, y);
-                if hit != state.hover {
-                    state.hover = hit;
-                    InvalidateRect(hwnd, null(), 0);
+impl popup::PopupHandler for PanelState<'_> {
+    fn is_done(&self) -> bool {
+        self.done
+    }
+
+    fn dismiss(&mut self) {
+        self.done = true;
+    }
+
+    fn allow_outside_dismiss(&self) -> bool {
+        !self.picking_folder
+    }
+
+    fn handle_message(&mut self, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
+        unsafe {
+            match msg {
+                WM_PAINT => self.paint(hwnd),
+                WM_SETCURSOR if l as u16 == HTCLIENT as u16 => {
+                    let icon = if self.hover.is_some() {
+                        IDC_HAND
+                    } else {
+                        IDC_ARROW
+                    };
+                    SetCursor(LoadCursorW(null_mut(), icon));
+                    return Some(1);
                 }
-                TrackMouseEvent(&mut TRACKMOUSEEVENT {
-                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_LEAVE,
-                    hwndTrack: hwnd,
-                    dwHoverTime: 0,
-                });
-            }
-            WM_MOUSELEAVE => {
-                if state.hover.take().is_some() {
-                    InvalidateRect(hwnd, null(), 0);
-                }
-            }
-            WM_LBUTTONDOWN => {
-                let x = l as i16 as f32 / state.scale;
-                let y = (l >> 16) as i16 as f32 / state.scale;
-                if let Some(ctrl) = state.hit(x, y) {
-                    state.click(hwnd, ctrl);
-                } else if state.recording.take().is_some() {
-                    InvalidateRect(hwnd, null(), 0);
-                }
-            }
-            WM_KEYDOWN | WM_SYSKEYDOWN => {
-                let vk = w as u16;
-                if let Some(action) = state.recording {
-                    if vk == VK_ESCAPE {
-                        state.recording = None;
-                        InvalidateRect(hwnd, null(), 0);
-                    } else if state.settings.keys.rebind(action, vk) {
-                        state.recording = None;
-                        (state.on_change)(&state.settings);
+                WM_MOUSEMOVE => {
+                    let x = l as i16 as f32 / self.scale;
+                    let y = (l >> 16) as i16 as f32 / self.scale;
+                    let hit = self.hit(x, y);
+                    if hit != self.hover {
+                        self.hover = hit;
                         InvalidateRect(hwnd, null(), 0);
                     }
-                    return 0;
+                    TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    });
                 }
-                if vk == VK_ESCAPE {
-                    state.done = true;
+                WM_MOUSELEAVE => {
+                    if self.hover.take().is_some() {
+                        InvalidateRect(hwnd, null(), 0);
+                    }
                 }
+                WM_LBUTTONDOWN => {
+                    let x = l as i16 as f32 / self.scale;
+                    let y = (l >> 16) as i16 as f32 / self.scale;
+                    if let Some(ctrl) = self.hit(x, y) {
+                        self.click(hwnd, ctrl);
+                    } else if self.recording.take().is_some() {
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                }
+                WM_KEYDOWN | WM_SYSKEYDOWN => {
+                    let vk = w as u16;
+                    if let Some(action) = self.recording {
+                        if vk == VK_ESCAPE {
+                            self.recording = None;
+                            InvalidateRect(hwnd, null(), 0);
+                        } else if self.settings.keys.rebind(action, vk) {
+                            self.recording = None;
+                            (self.on_change)(&self.settings);
+                            InvalidateRect(hwnd, null(), 0);
+                        }
+                        return Some(0);
+                    }
+                    if vk == VK_ESCAPE {
+                        self.done = true;
+                    }
+                }
+                _ => return None,
             }
-            WM_ACTIVATE if (w & 0xffff) as u32 == WA_INACTIVE && !state.picking_folder => {
-                state.done = true;
-            }
-            WM_CANCELMODE | WM_KILLFOCUS if !state.picking_folder => state.done = true,
-            _ => return DefWindowProcW(hwnd, msg, w, l),
+            Some(0)
         }
-        0
     }
-}
-
-fn ensure_panel_class() -> bool {
-    static REGISTERED: OnceLock<bool> = OnceLock::new();
-    *REGISTERED.get_or_init(|| unsafe {
-        let instance = GetModuleHandleW(null());
-        let class = WNDCLASSW {
-            lpfnWndProc: Some(panel_proc),
-            hInstance: instance,
-            lpszClassName: w!("Vane.SettingsPanel"),
-            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            ..Default::default()
-        };
-        RegisterClassW(&class) != 0
-    })
 }
 
 pub fn show(
@@ -964,17 +850,14 @@ pub fn show(
     anchor: Option<Rect>,
     on_change: &mut dyn FnMut(&Settings),
 ) {
-    if !ensure_panel_class() {
-        return;
-    }
     let scale = window::scale(hwnd);
     let pw = (WIDTH * scale).round() as i32;
     let ph = (HEIGHT * scale).round() as i32;
 
-    unsafe {
+    let (x, y, ref_pt) = unsafe {
         let mut client = RECT::default();
         GetClientRect(hwnd, &mut client);
-        let (mut x, mut y, ref_pt) = if let Some(rect) = anchor {
+        if let Some(rect) = anchor {
             let mut right_edge = POINT {
                 x: ((rect.x + rect.w) * scale).round() as i32,
                 y: (rect.y * scale).round() as i32,
@@ -989,122 +872,92 @@ pub fn show(
             };
             ClientToScreen(hwnd, &mut center);
             (center.x - pw / 2, center.y - ph / 2, center)
-        };
-
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        let monitor = MonitorFromPoint(ref_pt, MONITOR_DEFAULTTONEAREST);
-        if GetMonitorInfoW(monitor, &mut info) != 0 {
-            let margin = (8. * scale).round() as i32;
-            let work = info.rcWork;
-            x = x.clamp(
-                work.left + margin,
-                (work.right - margin - pw).max(work.left + margin),
-            );
-            y = y.clamp(
-                work.top + margin,
-                (work.bottom - margin - ph).max(work.top + margin),
-            );
         }
+    };
+    let margin = (8. * scale).round() as i32;
+    let pos = popup::clamp_to_monitor((x, y), (pw, ph), ref_pt, margin, false);
 
-        let instance = GetModuleHandleW(null());
-        let panel = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-            w!("Vane.SettingsPanel"),
-            null(),
-            WS_POPUP | WS_CLIPSIBLINGS,
-            x,
-            y,
-            pw,
-            ph,
-            hwnd,
-            null_mut(),
-            instance,
-            null(),
+    let mut state = PanelState {
+        settings: initial,
+        tab: Tab::General,
+        recording: None,
+        hover: None,
+        done: false,
+        picking_folder: false,
+        scale,
+        on_change,
+    };
+    popup::run(hwnd, pos, (pw, ph), &mut state);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_in_bounds(r: Rect) {
+        assert!(r.x >= 0. && r.y >= 0., "rect out of lower bounds: {r:?}");
+        assert!(r.w > 0. && r.h > 0., "rect non-positive size: {r:?}");
+        assert!(
+            r.x + r.w <= WIDTH && r.y + r.h <= HEIGHT,
+            "rect out of upper bounds ({WIDTH}x{HEIGHT}): {r:?}"
         );
-        if panel.is_null() {
-            return;
+    }
+
+    fn assert_hit_center(layout: &PanelLayout, r: Rect, expected: Control) {
+        assert_in_bounds(r);
+        let (x, y) = r.center();
+        assert_eq!(layout.hit(x, y), Some(expected));
+    }
+
+    #[test]
+    fn general_tab_controls_hit_test_and_stay_in_bounds() {
+        for has_export_dir in [false, true] {
+            let layout = PanelLayout::new(Tab::General, has_export_dir);
+            assert_in_bounds(layout.tab_track);
+            assert_hit_center(&layout, layout.close, Control::Close);
+            assert_hit_center(&layout, layout.tab_general, Control::TabGeneral);
+            assert_hit_center(&layout, layout.tab_shortcuts, Control::TabShortcuts);
+            assert_hit_center(&layout, layout.reset, Control::Reset);
+
+            let BodyLayout::General(g) = &layout.body else {
+                panic!("expected General body layout");
+            };
+            for (stepper, (down, up)) in g.steppers.iter().zip(STEPPER_CONTROLS) {
+                assert_hit_center(&layout, stepper.minus, down);
+                assert_in_bounds(stepper.value);
+                let (vx, vy) = stepper.value.center();
+                assert_eq!(layout.hit(vx, vy), None);
+                assert_hit_center(&layout, stepper.plus, up);
+            }
+            assert_in_bounds(g.mode_track);
+            assert_hit_center(&layout, g.mode_fast, Control::ModeFast);
+            assert_hit_center(&layout, g.mode_precise, Control::ModePrecise);
+            assert_hit_center(&layout, g.folder_pick, Control::FolderPick);
+            assert_hit_center(&layout, g.hwdec, Control::Hwdec);
+
+            assert_eq!(g.folder_clear.is_some(), has_export_dir);
+            if let Some(clear) = g.folder_clear {
+                assert_hit_center(&layout, clear, Control::FolderClear);
+            }
         }
+    }
 
-        let dark: i32 = 1;
-        DwmSetWindowAttribute(
-            panel,
-            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-            (&dark as *const i32).cast(),
-            4,
-        );
-        let corner = DWMWCP_ROUND;
-        DwmSetWindowAttribute(
-            panel,
-            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-            (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
-            4,
-        );
-        let border: u32 = 0x0024344c; // RGB(0x4c, 0x34, 0x24)
-        DwmSetWindowAttribute(
-            panel,
-            DWMWA_BORDER_COLOR as u32,
-            (&border as *const u32).cast(),
-            4,
-        );
+    #[test]
+    fn shortcuts_tab_controls_hit_test_and_stay_in_bounds() {
+        let layout = PanelLayout::new(Tab::Shortcuts, false);
+        assert_in_bounds(layout.tab_track);
+        assert_hit_center(&layout, layout.close, Control::Close);
+        assert_hit_center(&layout, layout.tab_general, Control::TabGeneral);
+        assert_hit_center(&layout, layout.tab_shortcuts, Control::TabShortcuts);
+        assert_hit_center(&layout, layout.reset, Control::Reset);
 
-        let mut state = PanelState {
-            settings: initial,
-            tab: Tab::General,
-            recording: None,
-            hover: None,
-            done: false,
-            picking_folder: false,
-            scale,
-            on_change,
+        let BodyLayout::Shortcuts(keys) = &layout.body else {
+            panic!("expected Shortcuts body layout");
         };
-        SetWindowLongPtrW(
-            panel,
-            GWLP_USERDATA,
-            (&mut state as *mut PanelState<'_>) as isize,
-        );
-        ShowWindow(panel, SW_SHOW);
-        UpdateWindow(panel);
-
-        let mut msg = MSG::default();
-        while !state.done {
-            let status = GetMessageW(&mut msg, null_mut(), 0, 0);
-            if status <= 0 {
-                if status == 0 {
-                    PostQuitMessage(msg.wParam as i32);
-                }
-                break;
-            }
-            if msg.hwnd == hwnd && msg.message == WM_CLOSE {
-                state.done = true;
-                PostMessageW(hwnd, WM_CLOSE, msg.wParam, msg.lParam);
-                break;
-            }
-            if msg.hwnd == hwnd && msg.message == WM_TIMER && msg.wParam == 2 {
-                continue;
-            }
-            if !state.picking_folder
-                && msg.hwnd != panel
-                && matches!(
-                    msg.message,
-                    WM_LBUTTONDOWN
-                        | WM_RBUTTONDOWN
-                        | WM_MBUTTONDOWN
-                        | WM_NCLBUTTONDOWN
-                        | WM_NCRBUTTONDOWN
-                )
-            {
-                state.done = true;
-                break;
-            }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+        assert_eq!(keys.len(), BindAction::ALL.len());
+        for (&(action, rect), expected) in keys.iter().zip(BindAction::ALL) {
+            assert_eq!(action, expected);
+            assert_hit_center(&layout, rect, Control::Bind(expected));
         }
-
-        SetWindowLongPtrW(panel, GWLP_USERDATA, 0);
-        DestroyWindow(panel);
-        PostMessageW(hwnd, vane::player::WAKE, 0, 0);
     }
 }
