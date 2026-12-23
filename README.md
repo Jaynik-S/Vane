@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/vane.ico" alt="Vane icon" width="72" height="72" />
+
 # Vane
 
 **A native Windows video player built to scrub, trim, and export a clip without leaving playback.**
