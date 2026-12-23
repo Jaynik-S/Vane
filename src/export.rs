@@ -1,12 +1,21 @@
 //! Clip export is a separate, short-lived process. Call run() on a worker.
 use crate::timeline::Timeline;
 use std::{
-    env, fs, io,
+    env, fs,
+    io::{self, BufRead, Read},
     os::windows::{ffi::OsStrExt, process::CommandExt},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
 };
 use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Saved,
+    Cancelled,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -69,7 +78,15 @@ fn ffmpeg() -> Result<PathBuf, String> {
 fn command(program: &Path, input: &Path, time: Timeline, mode: Mode, temp: &Path) -> Command {
     let mut cmd = Command::new(program);
     cmd.creation_flags(0x08000000) // CREATE_NO_WINDOW
-        .args(["-v", "error", "-nostdin", "-n", "-ss"])
+        .args([
+            "-v",
+            "error",
+            "-nostdin",
+            "-n",
+            "-progress",
+            "pipe:1",
+            "-ss",
+        ])
         .arg(format!("{:.6}", time.start()))
         .arg("-i")
         .arg(input)
@@ -110,8 +127,40 @@ fn publish(temp: &Path, destination: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub fn run(input: &Path, time: Timeline, mode: Mode, dest: &Path) -> Result<(), String> {
-    if time.end() - time.start() < 0.001 {
+pub fn parse_progress_line(line: &str, total_secs: f64) -> Option<u8> {
+    if !total_secs.is_finite() || total_secs <= 0.0 {
+        return None;
+    }
+    let line = line.trim();
+    if line == "progress=end" {
+        return Some(100);
+    }
+    if let Some(raw) = line.strip_prefix("out_time_us=") {
+        let us: i64 = raw.parse().ok()?;
+        if us < 0 {
+            return Some(0);
+        }
+        let pct = ((us as f64) / (total_secs * 1_000_000.0) * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as u8;
+        return Some(pct);
+    }
+    None
+}
+
+pub fn run_with_progress<F>(
+    input: &Path,
+    time: Timeline,
+    mode: Mode,
+    dest: &Path,
+    cancel: &AtomicBool,
+    mut on_progress: F,
+) -> Result<Outcome, String>
+where
+    F: FnMut(u8) + Send,
+{
+    let total_secs = time.end() - time.start();
+    if total_secs < 0.001 {
         return Err("Select a longer clip.".into());
     }
     if dest.exists() {
@@ -126,7 +175,13 @@ pub fn run(input: &Path, time: Timeline, mode: Mode, dest: &Path) -> Result<(), 
             mode.extension(input)
         ));
     }
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(Outcome::Cancelled);
+    }
     let program = ffmpeg()?;
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(Outcome::Cancelled);
+    }
     let scratch = dest.with_file_name(format!(
         ".vane-{}-{}",
         std::process::id(),
@@ -138,27 +193,87 @@ pub fn run(input: &Path, time: Timeline, mode: Mode, dest: &Path) -> Result<(), 
     fs::create_dir(&scratch).map_err(|e| format!("Cannot write to the selected folder. {e}"))?;
     let temp = scratch.join(format!("clip.{}", mode.extension(input)));
     let result = (|| {
-        let output = command(&program, input, time, mode, &temp)
-            .output()
+        let mut child = command(&program, input, time, mode, &temp)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|e| format!("Could not start FFmpeg. {e}"))?;
-        if !output.status.success() || !fs::metadata(&temp).is_ok_and(|m| m.len() > 0) {
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let (status_res, cancelled, stderr) = std::thread::scope(|s| {
+            let stderr_handle = s.spawn(move || {
+                let mut buf = Vec::new();
+                if let Some(mut err) = stderr {
+                    let _ = err.read_to_end(&mut buf);
+                }
+                String::from_utf8_lossy(&buf).into_owned()
+            });
+            s.spawn(move || {
+                let Some(out) = stdout else {
+                    return;
+                };
+                let mut last = None;
+                for line in io::BufReader::new(out).lines() {
+                    let Ok(line) = line else {
+                        break;
+                    };
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if let Some(pct) = parse_progress_line(&line, total_secs) {
+                        if last != Some(pct) && !cancel.load(Ordering::Relaxed) {
+                            last = Some(pct);
+                            on_progress(pct);
+                        }
+                    }
+                }
+            });
+            let (status_res, cancelled) = loop {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = child.kill();
+                    break (child.wait(), true);
+                }
+                match child.try_wait() {
+                    Ok(Some(status)) => break (Ok(status), false),
+                    Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+                    Err(e) => break (Err(e), false),
+                }
+            };
+            let stderr = stderr_handle.join().unwrap_or_default();
+            (status_res, cancelled, stderr)
+        });
+        if cancelled || cancel.load(Ordering::Relaxed) {
+            return Ok(Outcome::Cancelled);
+        }
+        let status = status_res.map_err(|e| format!("Could not wait for FFmpeg. {e}"))?;
+        if !status.success() || !fs::metadata(&temp).is_ok_and(|m| m.len() > 0) {
             let hint = if mode == Mode::Fast {
                 " Try Precise mode."
             } else {
                 ""
             };
-            let error = String::from_utf8_lossy(&output.stderr);
             return Err(format!(
                 "Export failed.{hint}\n{}",
-                error.trim().chars().take(450).collect::<String>()
+                stderr.trim().chars().take(450).collect::<String>()
             ));
         }
-        publish(&temp, dest).map_err(|e| format!("Could not save the clip. {e}"))
+        publish(&temp, dest)
+            .map(|()| Outcome::Saved)
+            .map_err(|e| format!("Could not save the clip. {e}"))
     })();
     // Only remove the file and directory owned by this job.
     let _ = fs::remove_file(temp);
     let _ = fs::remove_dir(scratch);
     result
+}
+
+pub fn run(input: &Path, time: Timeline, mode: Mode, dest: &Path) -> Result<(), String> {
+    let cancel = AtomicBool::new(false);
+    match run_with_progress(input, time, mode, dest, &cancel, |_| {})? {
+        Outcome::Saved => Ok(()),
+        Outcome::Cancelled => Err("Export cancelled.".into()),
+    }
 }
 
 #[cfg(test)]
@@ -181,6 +296,7 @@ mod tests {
                 .get_args()
                 .map(|s| s.to_str().unwrap())
                 .collect::<Vec<_>>();
+            assert!(args.windows(2).any(|w| w == ["-progress", "pipe:1"]));
             assert!(
                 args.windows(6)
                     .any(|w| w == ["-ss", "1.125000", "-i", "a b.MOV", "-t", "4.500000"])
@@ -206,6 +322,53 @@ mod tests {
         assert_eq!(fs::read(&dst).unwrap(), b"new");
         fs::remove_file(dst).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn parse_progress_line_handles_ffmpeg_output() {
+        assert_eq!(parse_progress_line("out_time_us=0", 10.0), Some(0));
+        assert_eq!(parse_progress_line("out_time_us=2500000", 5.0), Some(50));
+        assert_eq!(
+            parse_progress_line("  out_time_us=5000000\r\n", 5.0),
+            Some(100)
+        );
+        assert_eq!(parse_progress_line("out_time_us=9000000", 5.0), Some(100));
+        assert_eq!(parse_progress_line("out_time_us=-1234", 5.0), Some(0));
+        assert_eq!(parse_progress_line("out_time_us=N/A", 5.0), None);
+        assert_eq!(parse_progress_line("progress=end", 5.0), Some(100));
+        assert_eq!(parse_progress_line("  progress=end  ", 5.0), Some(100));
+        assert_eq!(parse_progress_line("progress=continue", 5.0), None);
+        assert_eq!(parse_progress_line("frame=42", 5.0), None);
+        assert_eq!(parse_progress_line("", 5.0), None);
+
+        for bad in [0.0, -2.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(parse_progress_line("out_time_us=1000000", bad), None);
+            assert_eq!(parse_progress_line("progress=end", bad), None);
+        }
+    }
+
+    #[test]
+    fn pre_cancelled_export_returns_cancelled_without_creating_dest() {
+        let mut t = Timeline::default();
+        t.set_duration(10.0);
+        t.mark(Edge::In, 1.0);
+        t.mark(Edge::Out, 5.0);
+        let dest = env::temp_dir().join(format!("vane-cancelled-{}.mp4", std::process::id()));
+        let _ = fs::remove_file(&dest);
+        let cancel = AtomicBool::new(true);
+        let mut called = false;
+        let outcome = run_with_progress(
+            Path::new("input.mp4"),
+            t,
+            Mode::Precise,
+            &dest,
+            &cancel,
+            |_| called = true,
+        )
+        .unwrap();
+        assert_eq!(outcome, Outcome::Cancelled);
+        assert!(!called);
+        assert!(!dest.exists());
     }
 
     #[test]

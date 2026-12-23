@@ -61,6 +61,14 @@ impl Timeline {
         self.end = None;
     }
 
+    pub fn ab_loop_bounds(&self) -> Option<(f64, f64)> {
+        if self.duration > 0.0 && self.end() > self.start() {
+            Some((self.start(), self.end()))
+        } else {
+            None
+        }
+    }
+
     pub fn mark(&mut self, edge: Edge, seconds: f64) -> bool {
         if !seconds.is_finite() || !(0.0..=self.duration).contains(&seconds) {
             return false;
@@ -71,6 +79,32 @@ impl Timeline {
             _ => return false,
         }
         true
+    }
+
+    pub fn drag_mark(&mut self, edge: Edge, seconds: f64) -> f64 {
+        if !seconds.is_finite() || self.duration <= 0.0 {
+            return match edge {
+                Edge::In => self.start(),
+                Edge::Out => self.end(),
+            };
+        }
+        let gap = 0.01_f64.min(self.duration * 0.25);
+        match edge {
+            Edge::In => {
+                let clamped = seconds.clamp(0.0, (self.end() - gap).max(0.0));
+                if clamped < self.end() {
+                    self.start = clamped;
+                }
+                self.start
+            }
+            Edge::Out => {
+                let clamped = seconds.clamp((self.start + gap).min(self.duration), self.duration);
+                if clamped > self.start {
+                    self.end = Some(clamped);
+                }
+                self.end()
+            }
+        }
     }
 }
 
@@ -199,6 +233,70 @@ mod tests {
         assert_eq!(format_speed(1.25), "1.25×");
         assert_eq!(format_speed(2.5), "2.5×");
         assert_eq!(format_speed(4.0), "4×");
+    }
+
+    #[test]
+    fn drag_mark_clamps_to_opposite_handle_and_bounds() {
+        let mut t = Timeline::default();
+        assert_eq!(t.drag_mark(Edge::In, 1.0), 0.0);
+        assert_eq!(t.drag_mark(Edge::Out, 1.0), 0.0);
+
+        t.set_duration(20.0);
+        assert_eq!(t.drag_mark(Edge::Out, 15.0), 15.0);
+        assert_eq!(t.drag_mark(Edge::In, 10.0), 10.0);
+
+        // Dragging In past Out clamps just before Out
+        assert!((t.drag_mark(Edge::In, 18.0) - 14.99).abs() < 1e-9);
+        assert!(t.start() < t.end());
+
+        // Dragging Out past In clamps just after In
+        assert_eq!(t.drag_mark(Edge::In, 5.0), 5.0);
+        assert!((t.drag_mark(Edge::Out, 2.0) - 5.01).abs() < 1e-9);
+        assert!(t.start() < t.end());
+
+        // Out-of-range values clamp to [0, duration]
+        assert_eq!(t.drag_mark(Edge::In, -10.0), 0.0);
+        assert_eq!(t.drag_mark(Edge::Out, 50.0), 20.0);
+        assert_eq!((t.start(), t.end()), (0.0, 20.0));
+
+        // Non-finite values leave marks unchanged
+        assert_eq!(t.drag_mark(Edge::In, 4.0), 4.0);
+        assert_eq!(t.drag_mark(Edge::Out, 12.0), 12.0);
+        assert_eq!(t.drag_mark(Edge::In, f64::NAN), 4.0);
+        assert_eq!(t.drag_mark(Edge::Out, f64::NAN), 12.0);
+        assert_eq!(t.drag_mark(Edge::In, f64::INFINITY), 4.0);
+        assert_eq!(t.drag_mark(Edge::Out, f64::NEG_INFINITY), 12.0);
+        assert_eq!((t.start(), t.end()), (4.0, 12.0));
+    }
+
+    #[test]
+    fn drag_mark_handles_very_short_durations() {
+        let mut t = Timeline::default();
+        t.set_duration(0.004);
+
+        let in_pos = t.drag_mark(Edge::In, 0.004);
+        assert!((in_pos - 0.003).abs() < 1e-9);
+        assert!(t.start() < t.end());
+
+        let out_pos = t.drag_mark(Edge::Out, 0.0);
+        assert!((out_pos - 0.004).abs() < 1e-9);
+        assert!(t.start() < t.end());
+    }
+
+    #[test]
+    fn ab_loop_bounds_tracks_duration_and_marks() {
+        let mut t = Timeline::default();
+        assert_eq!(t.ab_loop_bounds(), None);
+
+        t.set_duration(20.0);
+        assert_eq!(t.ab_loop_bounds(), Some((0.0, 20.0)));
+
+        assert!(t.mark(Edge::In, 4.5));
+        assert!(t.mark(Edge::Out, 12.25));
+        assert_eq!(t.ab_loop_bounds(), Some((4.5, 12.25)));
+
+        t.clear_marks();
+        assert_eq!(t.ab_loop_bounds(), Some((0.0, 20.0)));
     }
 
     #[test]

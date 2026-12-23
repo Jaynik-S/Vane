@@ -6,9 +6,17 @@ mod paint;
 mod popup;
 mod settings_panel;
 mod window;
-use std::{path::PathBuf, ptr::null_mut};
+use std::{
+    path::PathBuf,
+    ptr::null_mut,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 use vane::{
-    export::{self, Mode},
+    export::{self, Mode, Outcome},
     player::{Event, Player, WAKE},
     settings::{BindAction, Settings, key_display},
     timeline::{Edge, RATES, Timeline, step_rate},
@@ -26,16 +34,30 @@ use windows_sys::{
     core::w,
 };
 
+struct DragState {
+    action: Action,
+    offset: f32,
+    was_playing: bool,
+    last_seek: Option<Instant>,
+}
+
+enum ExportEvent {
+    Progress(u8),
+    Done(Result<Outcome, String>),
+}
+
 struct App {
     hwnd: HWND,
     video: HWND,
     player: Option<Player>,
     settings: Settings,
     requested_speed: f64,
+    trim_loop: bool,
     view: View,
     file: Option<PathBuf>,
-    drag: Option<(Action, f32)>,
-    export_result: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    drag: Option<DragState>,
+    export_rx: Option<std::sync::mpsc::Receiver<ExportEvent>>,
+    export_cancel: Option<Arc<AtomicBool>>,
     close_after_export: bool,
     notice_transient: bool,
     wheel_delta: i32,
@@ -45,20 +67,19 @@ struct App {
     closing: bool,
 }
 
-fn clamp_handle_target(time: Timeline, edge: Edge, target: f64) -> f64 {
-    let duration = time.duration();
-    match edge {
-        Edge::In => target.clamp(0.0, (time.end() - 0.001).max(0.0)),
-        Edge::Out => target.clamp((time.start() + 0.001).min(duration), duration),
-    }
-}
-
 impl App {
     fn export_notice(&self) -> Option<String> {
-        if self.close_after_export {
-            Some("Closing after export…".into())
+        if self
+            .export_cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            Some("Cancelling export…".into())
         } else if self.view.exporting {
-            Some("Exporting…".into())
+            Some(format!(
+                "Exporting {}%…",
+                self.view.export_progress.unwrap_or(0)
+            ))
         } else {
             None
         }
@@ -181,11 +202,16 @@ impl App {
     }
 
     fn export_menu(&mut self) {
-        let labels = [
+        let first = if self.view.exporting {
+            "Cancel export".into()
+        } else {
             format!(
                 "Export clip…   ({})",
                 key_display(self.settings.keys.export)
-            ),
+            )
+        };
+        let labels = [
+            first,
             "Fast copy   ·   Keyframes".into(),
             "Precise   ·   MP4".into(),
         ];
@@ -196,7 +222,13 @@ impl App {
         };
         if let Some(index) = dialog::menu(self.hwnd, &labels, current, None) {
             match index {
-                0 => self.export(),
+                0 => {
+                    if self.view.exporting {
+                        self.cancel_export();
+                    } else {
+                        self.export();
+                    }
+                }
                 1 => self.set_export_mode(Mode::Fast),
                 2 => self.set_export_mode(Mode::Precise),
                 _ => (),
@@ -204,6 +236,79 @@ impl App {
         }
         self.sync_hover();
         self.poll();
+    }
+
+    fn sync_trim_loop(&mut self) {
+        if self.trim_loop && self.view.trim {
+            if let Some((a, b)) = self.view.time.ab_loop_bounds() {
+                let a = format!("{a:.6}");
+                let b = format!("{b:.6}");
+                self.send(&["set", "ab-loop-a", &a]);
+                self.send(&["set", "ab-loop-b", &b]);
+                return;
+            }
+        }
+        self.clear_trim_loop();
+    }
+
+    fn clear_trim_loop(&mut self) {
+        if self.trim_loop {
+            self.trim_loop = false;
+            if self.player.is_some() {
+                self.send(&["set", "ab-loop-a", "no"]);
+                self.send(&["set", "ab-loop-b", "no"]);
+            }
+        }
+    }
+
+    fn set_trim(&mut self, enabled: bool) {
+        self.view.trim = enabled;
+        if !enabled {
+            self.clear_trim_loop();
+        }
+    }
+
+    fn reset_trim(&mut self) {
+        self.view.time.clear_marks();
+        self.clear_trim_loop();
+        if !self.view.exporting {
+            self.view.notice = None;
+        }
+    }
+
+    fn jump_to(&mut self, edge: Edge) {
+        if self.view.time.duration() <= 0.0 {
+            return;
+        }
+        let target = match edge {
+            Edge::In => self.view.time.start(),
+            Edge::Out => self.view.time.end(),
+        };
+        self.view.time.set_position(target);
+        self.send(&["seek", &target.to_string(), "absolute+exact"]);
+    }
+
+    fn toggle_trim_loop(&mut self) {
+        if self.trim_loop {
+            self.clear_trim_loop();
+            if !self.view.exporting {
+                self.set_transient_notice("Loop off", 2500);
+            }
+        } else if let Some((start, end)) = self.view.time.ab_loop_bounds() {
+            self.view.trim = true;
+            self.trim_loop = true;
+            self.sync_trim_loop();
+            if self.view.ended
+                || self.view.time.position() < start
+                || self.view.time.position() >= end
+            {
+                self.view.time.set_position(start);
+                self.send(&["seek", &start.to_string(), "absolute+exact"]);
+            }
+            if !self.view.exporting {
+                self.set_transient_notice("Looping selection", 2500);
+            }
+        }
     }
 
     fn trim_menu(&mut self) {
@@ -216,18 +321,22 @@ impl App {
         let labels = [
             format!("Mark In here   ({})", key_display(keys.mark_in)),
             format!("Mark Out here   ({})", key_display(keys.mark_out)),
+            "Jump to In   ([)".into(),
+            "Jump to Out   (])".into(),
+            "Loop selection   (L)".into(),
             "Reset trim".into(),
             toggle,
         ];
-        if let Some(index) = dialog::menu(self.hwnd, &labels, usize::MAX, None) {
+        let selected = if self.trim_loop { 4 } else { usize::MAX };
+        if let Some(index) = dialog::menu(self.hwnd, &labels, selected, None) {
             match index {
                 0 => self.mark(Edge::In, self.view.time.position()),
                 1 => self.mark(Edge::Out, self.view.time.position()),
-                2 => {
-                    self.view.time.clear_marks();
-                    self.clear_notice();
-                }
-                3 => self.view.trim = !self.view.trim,
+                2 => self.jump_to(Edge::In),
+                3 => self.jump_to(Edge::Out),
+                4 => self.toggle_trim_loop(),
+                5 => self.reset_trim(),
+                6 => self.set_trim(!self.view.trim),
                 _ => (),
             }
         }
@@ -319,57 +428,123 @@ impl App {
             }
         };
         let (tx, rx) = std::sync::mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
         let hwnd = self.hwnd as usize;
         self.view.exporting = true;
-        self.set_persistent_notice("Exporting…");
-        self.export_result = Some(rx);
+        self.view.export_progress = Some(0);
+        self.set_persistent_notice("Exporting 0%…");
+        self.export_rx = Some(rx);
+        self.export_cancel = Some(cancel);
         std::thread::spawn(move || {
-            let result = export::run(&input, time, mode, &dest);
-            let _ = tx.send(result);
+            let tx_progress = tx.clone();
+            let result =
+                export::run_with_progress(&input, time, mode, &dest, &worker_cancel, move |pct| {
+                    let _ = tx_progress.send(ExportEvent::Progress(pct));
+                    unsafe {
+                        PostMessageW(hwnd as HWND, WAKE, 0, 0);
+                    }
+                });
+            let _ = tx.send(ExportEvent::Done(result));
             unsafe {
                 PostMessageW(hwnd as HWND, WAKE, 0, 0);
             }
         });
     }
 
-    fn check_export(&mut self) {
-        let Some(rx) = &self.export_result else {
-            return;
-        };
-        let result = match rx.try_recv() {
-            Ok(r) => r,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Err(_) => Err("Export worker stopped.".into()),
-        };
-        self.export_result = None;
-        self.view.exporting = false;
-        match result {
-            Ok(()) => self.set_transient_notice("Clip saved", 3500),
-            Err(e) => {
-                self.clear_notice();
-                unsafe {
-                    MessageBoxW(
-                        self.hwnd,
-                        wide(&e).as_ptr(),
-                        w!("Could not export clip"),
-                        MB_ICONERROR,
-                    );
-                }
-                self.poll();
-            }
+    fn cancel_export(&mut self) {
+        if let Some(cancel) = &self.export_cancel {
+            cancel.store(true, Ordering::Relaxed);
+            self.set_persistent_notice("Cancelling export…");
         }
-        if self.close_after_export {
-            self.close();
+    }
+
+    fn check_export(&mut self) {
+        loop {
+            let event = match self.export_rx.as_ref().map(|rx| rx.try_recv()) {
+                None | Some(Err(std::sync::mpsc::TryRecvError::Empty)) => break,
+                Some(Ok(ev)) => ev,
+                Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                    ExportEvent::Done(Err("Export worker stopped.".into()))
+                }
+            };
+            match event {
+                ExportEvent::Progress(pct) => {
+                    let cancelling = self
+                        .export_cancel
+                        .as_ref()
+                        .is_some_and(|c| c.load(Ordering::Relaxed));
+                    if !cancelling {
+                        self.view.export_progress = Some(pct);
+                        if !self.notice_transient {
+                            self.view.notice = self.export_notice();
+                        }
+                    }
+                }
+                ExportEvent::Done(result) => {
+                    self.export_rx = None;
+                    self.export_cancel = None;
+                    self.view.exporting = false;
+                    self.view.export_progress = None;
+                    match result {
+                        Ok(Outcome::Saved) => {
+                            self.set_transient_notice("Clip saved", 3500);
+                        }
+                        Ok(Outcome::Cancelled) => {
+                            if !self.close_after_export {
+                                self.set_transient_notice("Export cancelled", 2500);
+                            }
+                        }
+                        Err(e) => {
+                            self.view.notice = None;
+                            unsafe {
+                                MessageBoxW(
+                                    self.hwnd,
+                                    wide(&e).as_ptr(),
+                                    w!("Could not export clip"),
+                                    MB_ICONERROR,
+                                );
+                            }
+                            self.poll();
+                        }
+                    }
+                    if self.close_after_export {
+                        self.close();
+                    }
+                    break;
+                }
+            }
         }
     }
 
     fn close(&mut self) {
         if self.view.exporting {
-            self.close_after_export = true;
-            self.send(&["set", "pause", "yes"]);
-            self.set_persistent_notice("Closing after export…");
-            return;
+            if self.close_after_export {
+                return;
+            }
+            let choice = unsafe {
+                MessageBoxW(
+                    self.hwnd,
+                    wide("An export is in progress. Cancel the export and close Vane?").as_ptr(),
+                    w!("Export in progress"),
+                    MB_YESNO | MB_ICONWARNING,
+                )
+            };
+            self.poll();
+            if choice != IDYES {
+                return;
+            }
+            if self.view.exporting {
+                self.close_after_export = true;
+                self.send(&["set", "pause", "yes"]);
+                self.cancel_export();
+                return;
+            }
         }
+        if let Some(bounds) = window::bounds(self.hwnd, self.view.fullscreen, &self.placement) {
+            self.settings.window = Some(bounds);
+        }
+        let _ = self.settings.save();
         self.closing = true;
         if self.player.is_some() {
             self.send(&["quit"]);
@@ -386,6 +561,9 @@ impl App {
             if self.notice_transient || !self.view.exporting {
                 self.clear_notice();
             }
+            if self.trim_loop {
+                self.sync_trim_loop();
+            }
         } else {
             self.set_transient_notice(
                 match edge {
@@ -398,24 +576,54 @@ impl App {
     }
 
     fn drag_to(&mut self, x: f32, y: f32, finish: bool) {
-        let Some((action, offset)) = self.drag else {
+        let Some((action, offset)) = self.drag.as_ref().map(|d| (d.action, d.offset)) else {
             return;
         };
         let layout = window::layout(self.hwnd, &self.view);
-        let mut target = layout.track.fraction(x - offset) * self.view.time.duration();
-        if let Action::Handle(edge) = action {
-            target = clamp_handle_target(self.view.time, edge, target);
-            self.mark(edge, target);
-        }
+        let raw_target = layout.track.fraction(x - offset) * self.view.time.duration();
+        let is_handle = matches!(action, Action::Handle(_));
+        let target = if let Action::Handle(edge) = action {
+            self.view.trim = true;
+            if !self.view.exporting {
+                self.view.notice = None;
+            }
+            self.view.time.drag_mark(edge, raw_target)
+        } else {
+            raw_target
+        };
         self.view.time.set_position(target);
         if finish {
+            let was_playing = self.drag.take().is_some_and(|d| d.was_playing);
+            if is_handle && self.trim_loop {
+                self.sync_trim_loop();
+            }
             self.send(&["seek", &target.to_string(), "absolute+exact"]);
-            self.drag = None;
+            if was_playing {
+                self.send(&["set", "pause", "no"]);
+            }
             unsafe {
                 ReleaseCapture();
             }
             self.view.hover = window::layout(self.hwnd, &self.view).hit(x, y);
             window::cursor(&self.view);
+        } else {
+            let should_seek = self.drag.as_mut().is_some_and(|drag| {
+                if drag
+                    .last_seek
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(50))
+                {
+                    drag.last_seek = Some(Instant::now());
+                    true
+                } else {
+                    false
+                }
+            });
+            if should_seek {
+                if is_handle && self.trim_loop {
+                    self.sync_trim_loop();
+                }
+                self.send(&["seek", &target.to_string(), "absolute+keyframes"]);
+            }
         }
     }
 
@@ -478,7 +686,7 @@ impl App {
             Some(Action::Rate) => self.speed_menu(),
             Some(Action::Export) => self.export(),
             Some(Action::Settings) => self.open_settings(),
-            Some(Action::Trim) => self.view.trim = !self.view.trim,
+            Some(Action::Trim) => self.set_trim(!self.view.trim),
             Some(action @ (Action::Seek | Action::Handle(_))) => {
                 let offset = if let Action::Handle(edge) = action {
                     let t = self.view.time;
@@ -487,11 +695,20 @@ impl App {
                 } else {
                     0.
                 };
+                let was_playing = !self.view.paused && !self.view.ended;
+                if was_playing {
+                    self.send(&["set", "pause", "yes"]);
+                }
                 unsafe {
                     SetCapture(self.hwnd);
                 }
                 self.view.hover = Some(action);
-                self.drag = Some((action, offset));
+                self.drag = Some(DragState {
+                    action,
+                    offset,
+                    was_playing,
+                    last_seek: None,
+                });
                 self.drag_to(x, y, false);
             }
             _ => (),
@@ -504,11 +721,22 @@ impl App {
             return Err("Choose a local video file.".into());
         }
         if self.player.is_none() {
-            self.player = Some(unsafe { Player::new(self.hwnd, self.video, self.settings.hwdec)? });
+            self.player = Some(unsafe {
+                Player::new(
+                    self.hwnd,
+                    self.video,
+                    self.settings.hwdec,
+                    self.settings.volume,
+                    self.settings.muted,
+                )?
+            });
         }
         let player = self.player.as_ref().unwrap();
         player.send(&["loadfile", &path.to_string_lossy(), "replace"])?;
+        player.send(&["set", "ab-loop-a", "no"])?;
+        player.send(&["set", "ab-loop-b", "no"])?;
         player.send(&["set", "pause", "no"])?;
+        self.trim_loop = false;
         self.view.time = Timeline::default();
         self.view.playing_file = true;
         self.view.ended = false;
@@ -543,6 +771,7 @@ impl App {
 
     fn key(&mut self, key: u16, repeat: bool) {
         let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) < 0 };
+        let shift = unsafe { GetKeyState(VK_SHIFT as i32) < 0 };
         if !repeat && key == VK_OEM_COMMA && ctrl {
             self.open_settings();
             return;
@@ -553,6 +782,16 @@ impl App {
         }
         if !self.view.playing_file {
             return;
+        }
+        if !ctrl && shift && !repeat {
+            if key == self.settings.keys.mark_in {
+                self.jump_to(Edge::In);
+                return;
+            }
+            if key == self.settings.keys.mark_out {
+                self.jump_to(Edge::Out);
+                return;
+            }
         }
         if !ctrl {
             if let Some(action) = self.settings.keys.action_for(key) {
@@ -578,7 +817,7 @@ impl App {
                         let rate = self.settings.adjust_speed(self.requested_speed, true);
                         self.speed(rate);
                     }
-                    BindAction::Trim if !repeat => self.view.trim = !self.view.trim,
+                    BindAction::Trim if !repeat => self.set_trim(!self.view.trim),
                     BindAction::MarkIn if !repeat => self.mark(Edge::In, self.view.time.position()),
                     BindAction::MarkOut if !repeat => {
                         self.mark(Edge::Out, self.view.time.position())
@@ -602,7 +841,10 @@ impl App {
             }
             VK_F11 if !repeat => self.fullscreen(),
             VK_ESCAPE if self.view.fullscreen => self.fullscreen(),
-            VK_ESCAPE => self.view.trim = false,
+            VK_ESCAPE => self.set_trim(false),
+            VK_OEM_4 if !repeat && !ctrl => self.jump_to(Edge::In),
+            VK_OEM_6 if !repeat && !ctrl => self.jump_to(Edge::Out),
+            VK_L if !repeat && !ctrl => self.toggle_trim_loop(),
             VK_HOME => self.send(&["seek", "0", "absolute+exact"]),
             VK_OEM_PERIOD => self.send(&["frame-step"]),
             VK_OEM_COMMA if !ctrl => self.send(&["frame-back-step"]),
@@ -640,16 +882,29 @@ impl App {
                 }
                 Event::CommandError(e) => self.set_transient_notice(e, 3500),
                 Event::Position(t) => {
-                    if !matches!(self.drag, Some((Action::Seek | Action::Handle(_), _))) {
+                    if self.drag.is_none() {
                         self.view.time.set_position(t);
                     }
                 }
-                Event::Duration(d) => self.view.time.set_duration(d),
+                Event::Duration(d) => {
+                    self.view.time.set_duration(d);
+                    if self.trim_loop {
+                        self.sync_trim_loop();
+                    }
+                }
                 Event::Speed(s) => self.view.speed = s,
                 Event::Paused(p) => self.view.paused = p,
                 Event::Ended(b) => self.view.ended = b,
-                Event::Volume(n) => self.view.volume = n,
-                Event::Muted(b) => self.view.muted = b,
+                Event::Volume(n) => {
+                    self.view.volume = n;
+                    if n.is_finite() {
+                        self.settings.volume = n.round().clamp(0.0, 100.0) as i32;
+                    }
+                }
+                Event::Muted(b) => {
+                    self.view.muted = b;
+                    self.settings.muted = b;
+                }
             }
         }
     }
@@ -800,19 +1055,23 @@ fn main() {
     let settings = Settings::load();
     let view = View {
         mode: settings.export_mode,
+        volume: settings.volume as f64,
+        muted: settings.muted,
         ..Default::default()
     };
-    match window::create() {
+    match window::create(settings.window) {
         Ok((hwnd, video)) => App {
             hwnd,
             video,
             player: None,
             settings,
             requested_speed: 1.0,
+            trim_loop: false,
             view,
             file: None,
             drag: None,
-            export_result: None,
+            export_rx: None,
+            export_cancel: None,
             close_after_export: false,
             notice_transient: false,
             wheel_delta: 0,
@@ -838,8 +1097,8 @@ mod tests {
         time.set_duration(20.0);
         assert!(time.mark(Edge::Out, 12.0));
 
-        let clamped = clamp_handle_target(time, Edge::In, 15.0);
-        assert!((clamped - 11.999).abs() < 1e-9);
+        let clamped = time.drag_mark(Edge::In, 15.0);
+        assert!((clamped - 11.99).abs() < 1e-9);
         assert!(clamped < time.end());
         assert!(time.mark(Edge::In, clamped));
         assert_eq!(time.start(), clamped);
@@ -851,8 +1110,8 @@ mod tests {
         time.set_duration(20.0);
         assert!(time.mark(Edge::In, 8.0));
 
-        let clamped = clamp_handle_target(time, Edge::Out, 3.0);
-        assert!((clamped - 8.001).abs() < 1e-9);
+        let clamped = time.drag_mark(Edge::Out, 3.0);
+        assert!((clamped - 8.01).abs() < 1e-9);
         assert!(clamped > time.start());
         assert!(time.mark(Edge::Out, clamped));
         assert_eq!(time.end(), clamped);
@@ -865,29 +1124,29 @@ mod tests {
         assert!(time.mark(Edge::In, 4.0));
         assert!(time.mark(Edge::Out, 16.0));
 
-        assert_eq!(clamp_handle_target(time, Edge::In, 10.0), 10.0);
-        assert_eq!(clamp_handle_target(time, Edge::Out, 12.5), 12.5);
-        assert_eq!(clamp_handle_target(time, Edge::In, -5.0), 0.0);
-        assert_eq!(clamp_handle_target(time, Edge::Out, 25.0), 20.0);
+        assert_eq!(time.drag_mark(Edge::In, 10.0), 10.0);
+        assert_eq!(time.drag_mark(Edge::Out, 12.5), 12.5);
+        assert_eq!(time.drag_mark(Edge::In, -5.0), 0.0);
+        assert_eq!(time.drag_mark(Edge::Out, 25.0), 20.0);
     }
 
     #[test]
     fn clamp_handle_handles_zero_and_tiny_durations() {
-        let zero = Timeline::default();
-        assert_eq!(clamp_handle_target(zero, Edge::In, 1.0), 0.0);
-        assert_eq!(clamp_handle_target(zero, Edge::Out, 1.0), 0.0);
+        let mut zero = Timeline::default();
+        assert_eq!(zero.drag_mark(Edge::In, 1.0), 0.0);
+        assert_eq!(zero.drag_mark(Edge::Out, 1.0), 0.0);
 
         let mut tiny_end = Timeline::default();
         tiny_end.set_duration(10.0);
         assert!(tiny_end.mark(Edge::Out, 0.0005));
-        let clamped_in = clamp_handle_target(tiny_end, Edge::In, 5.0);
+        let clamped_in = tiny_end.drag_mark(Edge::In, 5.0);
         assert_eq!(clamped_in, 0.0);
         assert!(tiny_end.mark(Edge::In, clamped_in));
 
         let mut near_end = Timeline::default();
         near_end.set_duration(10.0);
         assert!(near_end.mark(Edge::In, 9.9995));
-        let clamped_out = clamp_handle_target(near_end, Edge::Out, 1.0);
+        let clamped_out = near_end.drag_mark(Edge::Out, 1.0);
         assert_eq!(clamped_out, 10.0);
         assert!(near_end.mark(Edge::Out, clamped_out));
     }

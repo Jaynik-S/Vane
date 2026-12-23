@@ -136,7 +136,13 @@ extern "C" fn wakeup(hwnd: Handle) {
 impl Player {
     /// # Safety
     /// Both windows must belong to this process and outlive playback.
-    pub unsafe fn new(window: HWND, video: HWND, hwdec: bool) -> Result<Self, String> {
+    pub unsafe fn new(
+        window: HWND,
+        video: HWND,
+        hwdec: bool,
+        volume: i32,
+        muted: bool,
+    ) -> Result<Self, String> {
         static API: OnceLock<Result<Api, String>> = OnceLock::new();
         let api = API.get_or_init(Api::load).as_ref().map_err(Clone::clone)?;
         let handle = unsafe { (api.create)() };
@@ -145,6 +151,7 @@ impl Player {
         }
         let player = Self { api, handle };
         let wid = (video as isize).to_string();
+        let volume = volume.clamp(0, 100).to_string();
         for (key, value) in [
             ("wid", wid.as_str()),
             ("config", "no"),
@@ -166,6 +173,8 @@ impl Player {
             ("cache", "no"),
             ("demuxer-readahead-secs", "0.25"),
             ("volume-max", "100"),
+            ("volume", volume.as_str()),
+            ("mute", if muted { "yes" } else { "no" }),
         ] {
             let k = CString::new(key).unwrap();
             let v = CString::new(value).unwrap();

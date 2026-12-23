@@ -750,9 +750,16 @@ impl PanelState<'_> {
             }
             Reset => match self.tab {
                 Tab::General => {
-                    let keys = self.settings.keys;
+                    let (volume, muted, window) = (
+                        self.settings.volume,
+                        self.settings.muted,
+                        self.settings.window,
+                    );
                     self.settings = Settings {
-                        keys,
+                        volume,
+                        muted,
+                        window,
+                        keys: self.settings.keys,
                         ..Settings::default()
                     };
                 }

@@ -333,12 +333,50 @@ pub fn parse_key(text: &str) -> Option<u16> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl WindowBounds {
+    pub fn clamp_to_work_area(
+        self,
+        work_left: i32,
+        work_top: i32,
+        work_right: i32,
+        work_bottom: i32,
+        min_w: i32,
+        min_h: i32,
+    ) -> Self {
+        let work_w = work_right.saturating_sub(work_left).max(1);
+        let work_h = work_bottom.saturating_sub(work_top).max(1);
+        let min_w = min_w.max(1).min(work_w);
+        let min_h = min_h.max(1).min(work_h);
+        let width = self.width.clamp(min_w, work_w);
+        let height = self.height.clamp(min_h, work_h);
+        let max_x = work_right.saturating_sub(width).max(work_left);
+        let max_y = work_bottom.saturating_sub(height).max(work_top);
+        Self {
+            x: self.x.clamp(work_left, max_x),
+            y: self.y.clamp(work_top, max_y),
+            width,
+            height,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub seek_step: f64,
     pub quick_speed: f64,
     pub speed_step: f64,
     pub volume_step: i32,
+    pub volume: i32,
+    pub muted: bool,
+    pub window: Option<WindowBounds>,
     pub export_mode: Mode,
     pub export_dir: Option<PathBuf>,
     pub hwdec: bool,
@@ -352,6 +390,9 @@ impl Default for Settings {
             quick_speed: 2.5,
             speed_step: 0.1,
             volume_step: 5,
+            volume: 100,
+            muted: false,
+            window: None,
             export_mode: Mode::Fast,
             export_dir: None,
             hwdec: true,
@@ -399,6 +440,10 @@ impl Settings {
             0.1
         };
         self.volume_step = self.volume_step.clamp(1, 25);
+        self.volume = self.volume.clamp(0, 100);
+        if self.window.is_some_and(|b| b.width <= 0 || b.height <= 0) {
+            self.window = None;
+        }
         if self
             .export_dir
             .as_ref()
@@ -458,6 +503,7 @@ impl Settings {
 
     pub fn parse(text: &str) -> Self {
         let mut s = Self::default();
+        let (mut win_x, mut win_y, mut win_w, mut win_h) = (None, None, None, None);
         for raw in text.lines() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
@@ -489,6 +535,38 @@ impl Settings {
                         s.volume_step = n;
                     }
                 }
+                "volume" => {
+                    if let Ok(n) = value.parse::<f64>() {
+                        if n.is_finite() {
+                            s.volume = n.round().clamp(0.0, 100.0) as i32;
+                        }
+                    }
+                }
+                "muted" => match value.to_ascii_lowercase().as_str() {
+                    "true" | "1" | "yes" | "on" => s.muted = true,
+                    "false" | "0" | "no" | "off" => s.muted = false,
+                    _ => (),
+                },
+                "window_x" => {
+                    if let Ok(n) = value.parse::<i32>() {
+                        win_x = Some(n);
+                    }
+                }
+                "window_y" => {
+                    if let Ok(n) = value.parse::<i32>() {
+                        win_y = Some(n);
+                    }
+                }
+                "window_width" => {
+                    if let Ok(n) = value.parse::<i32>() {
+                        win_w = Some(n);
+                    }
+                }
+                "window_height" => {
+                    if let Ok(n) = value.parse::<i32>() {
+                        win_h = Some(n);
+                    }
+                }
                 "export_mode" => match value.to_ascii_lowercase().as_str() {
                     "fast" => s.export_mode = Mode::Fast,
                     "precise" => s.export_mode = Mode::Precise,
@@ -514,6 +592,16 @@ impl Settings {
                 }
             }
         }
+        if let (Some(x), Some(y), Some(width), Some(height)) = (win_x, win_y, win_w, win_h) {
+            if width > 0 && height > 0 {
+                s.window = Some(WindowBounds {
+                    x,
+                    y,
+                    width,
+                    height,
+                });
+            }
+        }
         s.clamp()
     }
 
@@ -528,15 +616,23 @@ impl Settings {
             .map(|p| p.to_string_lossy().replace(['\r', '\n'], ""))
             .unwrap_or_default();
         let mut out = format!(
-            "seek_step={}\nquick_speed={}\nspeed_step={}\nvolume_step={}\nexport_mode={}\nexport_dir={}\nhwdec={}\n",
+            "seek_step={}\nquick_speed={}\nspeed_step={}\nvolume_step={}\nvolume={}\nmuted={}\nexport_mode={}\nexport_dir={}\nhwdec={}\n",
             self.seek_step,
             self.quick_speed,
             self.speed_step,
             self.volume_step,
+            self.volume,
+            self.muted,
             mode,
             dir,
             self.hwdec,
         );
+        if let Some(b) = self.window {
+            out.push_str(&format!(
+                "window_x={}\nwindow_y={}\nwindow_width={}\nwindow_height={}\n",
+                b.x, b.y, b.width, b.height
+            ));
+        }
         for action in BindAction::ALL {
             if let Some(name) = key_config_name(self.keys.get(action)) {
                 out.push_str(&format!("{}={name}\n", action.config_key()));
@@ -618,6 +714,14 @@ mod tests {
             quick_speed: 2.25,
             speed_step: 0.2,
             volume_step: 10,
+            volume: 65,
+            muted: true,
+            window: Some(WindowBounds {
+                x: 120,
+                y: 80,
+                width: 1280,
+                height: 720,
+            }),
             export_mode: Mode::Precise,
             export_dir: Some(PathBuf::from(r"C:\Videos\Clips")),
             hwdec: false,
@@ -641,6 +745,9 @@ mod tests {
         assert_eq!(clamped.quick_speed, 0.25);
         assert_eq!(clamped.speed_step, 0.05);
         assert_eq!(clamped.volume_step, 1);
+        assert_eq!(clamped.volume, 100);
+        assert!(!clamped.muted);
+        assert_eq!(clamped.window, None);
         assert_eq!(clamped.export_mode, Mode::Fast);
         assert!(!clamped.hwdec);
 
@@ -652,6 +759,121 @@ mod tests {
         assert_eq!(s.speed_step, 0.1);
         s.step_volume(false);
         assert_eq!(s.volume_step, 5);
+    }
+
+    #[test]
+    fn volume_muted_and_window_bounds_parsing() {
+        let neg = Settings::parse("volume=-15\nmuted=yes\n");
+        assert_eq!(neg.volume, 0);
+        assert!(neg.muted);
+
+        let high = Settings::parse("volume=150\nmuted=0\n");
+        assert_eq!(high.volume, 100);
+        assert!(!high.muted);
+
+        let frac = Settings::parse("volume=75.6\nmuted=on\n");
+        assert_eq!(frac.volume, 76);
+        assert!(frac.muted);
+
+        let partial = Settings::parse("window_x=10\nwindow_y=20\nwindow_width=800\n");
+        assert_eq!(partial.window, None);
+
+        let zero_dim =
+            Settings::parse("window_x=10\nwindow_y=20\nwindow_width=0\nwindow_height=600\n");
+        assert_eq!(zero_dim.window, None);
+
+        let neg_dim =
+            Settings::parse("window_x=10\nwindow_y=20\nwindow_width=800\nwindow_height=-10\n");
+        assert_eq!(neg_dim.window, None);
+
+        let clamped_struct = Settings {
+            volume: -5,
+            window: Some(WindowBounds {
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 0,
+            }),
+            ..Settings::default()
+        }
+        .clamp();
+        assert_eq!(clamped_struct.volume, 0);
+        assert_eq!(clamped_struct.window, None);
+    }
+
+    #[test]
+    fn window_bounds_clamp_to_work_area() {
+        // Offscreen right/bottom coordinates are pulled back inside work area.
+        let offscreen = WindowBounds {
+            x: 2500,
+            y: 1800,
+            width: 1000,
+            height: 700,
+        }
+        .clamp_to_work_area(0, 0, 1920, 1040, 740, 426);
+        assert_eq!(
+            offscreen,
+            WindowBounds {
+                x: 920,
+                y: 340,
+                width: 1000,
+                height: 700,
+            }
+        );
+
+        // Negative multi-monitor coordinates stay valid on a left secondary display.
+        let secondary = WindowBounds {
+            x: -2200,
+            y: -100,
+            width: 960,
+            height: 664,
+        }
+        .clamp_to_work_area(-1920, 0, 0, 1040, 740, 426);
+        assert_eq!(
+            secondary,
+            WindowBounds {
+                x: -1920,
+                y: 0,
+                width: 960,
+                height: 664,
+            }
+        );
+
+        // Oversized window is shrunk to the work area.
+        let oversized = WindowBounds {
+            x: 100,
+            y: 100,
+            width: 3000,
+            height: 2000,
+        }
+        .clamp_to_work_area(0, 0, 1920, 1040, 740, 426);
+        assert_eq!(
+            oversized,
+            WindowBounds {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1040,
+            }
+        );
+
+        // Undersized window is grown to minimum dimensions.
+        let undersized = WindowBounds {
+            x: 50,
+            y: 60,
+            width: 200,
+            height: 150,
+        }
+        .clamp_to_work_area(0, 0, 1920, 1040, 740, 426);
+        assert_eq!(
+            undersized,
+            WindowBounds {
+                x: 50,
+                y: 60,
+                width: 740,
+                height: 426,
+            }
+        );
     }
 
     #[test]
