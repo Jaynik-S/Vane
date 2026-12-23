@@ -849,6 +849,7 @@ impl App {
             VK_OEM_PERIOD => self.send(&["frame-step"]),
             VK_OEM_COMMA if !ctrl => self.send(&["frame-back-step"]),
             VK_0 | VK_NUMPAD0 => self.speed(1.),
+            VK_R if !repeat && !ctrl => self.speed(1.),
             VK_OEM_PLUS | VK_ADD | VK_OEM_MINUS | VK_SUBTRACT => {
                 let rate = step_rate(self.requested_speed, matches!(key, VK_OEM_PLUS | VK_ADD));
                 self.speed(rate);
