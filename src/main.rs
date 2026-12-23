@@ -3,6 +3,7 @@
 mod canvas;
 mod dialog;
 mod paint;
+mod popup;
 mod settings_panel;
 mod window;
 use std::{path::PathBuf, ptr::null_mut};
