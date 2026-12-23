@@ -1,6 +1,6 @@
 //! Double-buffer the control strip only. GDI+ draws the vector shapes, then
 //! GDI draws ClearType labels in one pass before the buffer is presented.
-use std::ptr::null_mut;
+use std::{cell::RefCell, collections::HashMap, ptr::null_mut};
 use vane::ui::Rect;
 use windows_sys::{
     Win32::{
@@ -9,6 +9,65 @@ use windows_sys::{
     },
     core::w,
 };
+
+const MAX_CACHED_FONTS: usize = 64;
+
+struct FontCache(HashMap<(i32, i32), HFONT>);
+
+impl FontCache {
+    fn clear(&mut self) {
+        for (_, font) in self.0.drain() {
+            unsafe {
+                DeleteObject(font);
+            }
+        }
+    }
+}
+
+impl Drop for FontCache {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+thread_local! {
+    static FONTS: RefCell<FontCache> = RefCell::new(FontCache(HashMap::new()));
+}
+
+fn cached_font(height_px: i32, weight: i32) -> HFONT {
+    FONTS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let key = (height_px, weight);
+        if let Some(&font) = cache.0.get(&key) {
+            return font;
+        }
+        let font = unsafe {
+            CreateFontW(
+                height_px,
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                0,
+                0,
+                CLEARTYPE_QUALITY as u32,
+                0,
+                w!("Segoe UI"),
+            )
+        };
+        if !font.is_null() {
+            if cache.0.len() >= MAX_CACHED_FONTS {
+                cache.clear();
+            }
+            cache.0.insert(key, font);
+        }
+        font
+    })
+}
 
 pub struct Graphics(usize);
 
@@ -85,23 +144,12 @@ impl Canvas {
                         if right <= 0 || bottom <= 0 || left >= bw || top >= bh {
                             continue;
                         }
-                        let font = CreateFontW(
-                            -(size * s).round() as i32,
-                            0,
-                            0,
-                            0,
-                            weight,
-                            0,
-                            0,
-                            0,
-                            DEFAULT_CHARSET as u32,
-                            0,
-                            0,
-                            CLEARTYPE_QUALITY as u32,
-                            0,
-                            w!("Segoe UI"),
-                        );
-                        let old_font = SelectObject(dc, font);
+                        let font = cached_font(-(size * s).round() as i32, weight);
+                        let old_font = if !font.is_null() {
+                            SelectObject(dc, font)
+                        } else {
+                            null_mut()
+                        };
                         SetTextColor(dc, color.swap_bytes() >> 8);
                         let text: Vec<_> = label.encode_utf16().collect();
                         let mut rect = RECT {
@@ -117,8 +165,9 @@ impl Canvas {
                             &mut rect,
                             align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
                         );
-                        SelectObject(dc, old_font);
-                        DeleteObject(font);
+                        if !old_font.is_null() {
+                            SelectObject(dc, old_font);
+                        }
                     }
                     BitBlt(screen, clip_left, clip_top, bw, bh, dc, 0, 0, SRCCOPY);
                 }
@@ -371,5 +420,26 @@ impl Canvas {
         self.pen(color, width, |p| unsafe {
             GdipDrawArc(self.g, p, x - r, y - r, r * 2., r * 2., angles.0, angles.1);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_font_reuses_and_differentiates_handles() {
+        let a1 = cached_font(-14, FW_NORMAL as i32);
+        let a2 = cached_font(-14, FW_NORMAL as i32);
+        let b = cached_font(-16, FW_NORMAL as i32);
+        let c = cached_font(-14, FW_SEMIBOLD as i32);
+
+        assert!(!a1.is_null());
+        assert_eq!(a1, a2);
+        assert!(!b.is_null());
+        assert_ne!(a1, b);
+        assert!(!c.is_null());
+        assert_ne!(a1, c);
+        assert_ne!(b, c);
     }
 }

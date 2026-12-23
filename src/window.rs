@@ -4,7 +4,8 @@ use std::{
 };
 use vane::{
     settings::WindowBounds,
-    ui::{Layout, View},
+    timeline::Timeline,
+    ui::{Layout, Rect, View},
 };
 use windows_sys::{
     Win32::{
@@ -119,10 +120,31 @@ fn resize(hwnd: HWND) {
     }
 }
 
+fn playhead_pixel(track: Rect, time: &Timeline, position: f64, scale: f32) -> i32 {
+    ((track.x + track.w * time.fraction(position) as f32) * scale).round() as i32
+}
+
+fn track_repaint_needed(
+    track: Rect,
+    time: &Timeline,
+    previous: f64,
+    current: f64,
+    scale: f32,
+) -> bool {
+    playhead_pixel(track, time, previous, scale) != playhead_pixel(track, time, current, scale)
+}
+
 pub fn refresh(hwnd: HWND, view: &View) {
-    let (resize_needed, track_only, changed) = VIEW.with_borrow_mut(|v| {
+    enum Repaint {
+        None,
+        Resize,
+        Full,
+        Band(RECT),
+    }
+
+    let repaint = VIEW.with_borrow_mut(|v| {
         if v == view {
-            return (false, false, false);
+            return Repaint::None;
         }
         let old = (v.playing_file, v.hidden);
         let previous = v.time.position();
@@ -130,27 +152,40 @@ pub fn refresh(hwnd: HWND, view: &View) {
         let second = |t: f64| (t * 1000.).round() as u64 / 1000;
         let track_only =
             v.playing_file && v == view && second(previous) == second(view.time.position());
-        v.clone_from(view);
-        (old != (v.playing_file, v.hidden), track_only, true)
-    });
-    if resize_needed {
-        resize(hwnd);
-    } else if !view.hidden && changed {
-        unsafe {
-            if track_only {
-                let s = scale(hwnd);
-                let p = layout(hwnd, view);
-                let band = RECT {
-                    left: ((p.track.x - 16.).max(0.) * s).floor() as i32,
-                    top: (p.top * s).floor() as i32,
-                    right: ((p.track.x + p.track.w + 16.).min(p.width) * s).ceil() as i32,
-                    bottom: (p.height * s).ceil() as i32,
-                };
-                InvalidateRect(hwnd, &band, 0);
-            } else {
-                InvalidateRect(hwnd, null(), 0);
+        if track_only && !view.hidden {
+            let s = scale(hwnd);
+            let p = layout(hwnd, view);
+            if !track_repaint_needed(p.track, &view.time, previous, view.time.position(), s) {
+                v.time.set_position(previous);
+                return Repaint::None;
             }
+            v.clone_from(view);
+            let band = RECT {
+                left: ((p.track.x - 16.).max(0.) * s).floor() as i32,
+                top: (p.top * s).floor() as i32,
+                right: ((p.track.x + p.track.w + 16.).min(p.width) * s).ceil() as i32,
+                bottom: (p.height * s).ceil() as i32,
+            };
+            return Repaint::Band(band);
         }
+        v.clone_from(view);
+        if old != (v.playing_file, v.hidden) {
+            Repaint::Resize
+        } else if !view.hidden {
+            Repaint::Full
+        } else {
+            Repaint::None
+        }
+    });
+    match repaint {
+        Repaint::None => {}
+        Repaint::Resize => resize(hwnd),
+        Repaint::Full => unsafe {
+            InvalidateRect(hwnd, null(), 0);
+        },
+        Repaint::Band(band) => unsafe {
+            InvalidateRect(hwnd, &band, 0);
+        },
     }
 }
 
@@ -376,5 +411,67 @@ pub fn create(saved: Option<WindowBounds>) -> Result<(HWND, HWND), String> {
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
         Ok((hwnd, video))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_track() -> Rect {
+        Rect {
+            x: 146.,
+            y: 0.,
+            w: 500.,
+            h: 30.,
+        }
+    }
+
+    fn timeline_with_duration(seconds: f64) -> Timeline {
+        let mut time = Timeline::default();
+        time.set_duration(seconds);
+        time
+    }
+
+    #[test]
+    fn subpixel_movement_skips_repaint() {
+        let track = sample_track();
+        let time = timeline_with_duration(100.0);
+        // 500 DIP / 100 s = 5 DIP/s, so 0.05 s moves 0.25 px at 1x scale.
+        assert!(!track_repaint_needed(track, &time, 10.0, 10.05, 1.0));
+        assert!(!track_repaint_needed(track, &time, 10.0, 10.08, 1.0));
+    }
+
+    #[test]
+    fn crossing_next_physical_pixel_triggers_repaint() {
+        let track = sample_track();
+        let time = timeline_with_duration(100.0);
+        // At 10.0 s -> 196.0 px; at 10.12 s -> 196.6 px (rounds to 197).
+        assert_eq!(playhead_pixel(track, &time, 10.0, 1.0), 196);
+        assert_eq!(playhead_pixel(track, &time, 10.12, 1.0), 197);
+        assert!(track_repaint_needed(track, &time, 10.0, 10.12, 1.0));
+        assert!(track_repaint_needed(track, &time, 10.12, 10.0, 1.0));
+    }
+
+    #[test]
+    fn high_dpi_detects_half_dip_physical_pixel() {
+        let track = sample_track();
+        let time = timeline_with_duration(100.0);
+        // 9.96 s -> 195.8 DIP, 10.06 s -> 196.3 DIP (delta = 0.5 DIP).
+        // At 1x: both round to 196 px. At 2x: 391.6 -> 392 px vs 392.6 -> 393 px.
+        assert!(!track_repaint_needed(track, &time, 9.96, 10.06, 1.0));
+        assert_eq!(playhead_pixel(track, &time, 9.96, 2.0), 392);
+        assert_eq!(playhead_pixel(track, &time, 10.06, 2.0), 393);
+        assert!(track_repaint_needed(track, &time, 9.96, 10.06, 2.0));
+    }
+
+    #[test]
+    fn zero_duration_is_safe() {
+        let track = sample_track();
+        let time = Timeline::default();
+        assert_eq!(playhead_pixel(track, &time, 0.0, 1.0), 146);
+        assert_eq!(playhead_pixel(track, &time, 5.0, 1.0), 146);
+        assert!(!track_repaint_needed(track, &time, 0.0, 5.0, 1.0));
+        assert!(!track_repaint_needed(track, &time, 0.0, 5.0, 2.0));
     }
 }

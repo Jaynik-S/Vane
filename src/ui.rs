@@ -113,9 +113,9 @@ impl Layout {
         let row = top + BAR_HEIGHT / 2.;
         let long_clock = view.time.duration() >= 3600.;
         let (clock_x, clock_w, track_left) = if long_clock {
-            (108., 74., 162.)
+            (138., 140., 226.)
         } else {
-            (98., 56., 146.)
+            (122., 108., 194.)
         };
         let track_right = (w - 230.).max(track_left + 1.);
         let clock = Rect::centered(clock_x, row, clock_w, 28.);
@@ -219,5 +219,38 @@ mod tests {
         v.hidden = true;
         let p = Layout::new(&v, 900., 600.);
         assert_eq!(p.hit(41., 562.), Some(Action::Video));
+    }
+
+    #[test]
+    fn long_duration_clock_does_not_overlap_play_or_track_at_minimum_width() {
+        let mut v = View {
+            playing_file: true,
+            trim: true,
+            ..Default::default()
+        };
+        v.time.set_duration(7200.);
+        for width in [720., 740.] {
+            let p = Layout::new(&v, width, 400.);
+            let play = p
+                .buttons
+                .iter()
+                .find(|&&(a, _)| a == Action::Play)
+                .unwrap()
+                .1;
+            let in_handle = p
+                .buttons
+                .iter()
+                .find(|&&(a, _)| a == Action::Handle(Edge::In))
+                .unwrap()
+                .1;
+            assert!(play.x + play.w < p.clock.x);
+            assert!(p.clock.x + p.clock.w < p.track.x);
+            assert!(p.clock.x + p.clock.w < in_handle.x);
+            assert!(p.track.w >= 200.);
+            for &(a, r) in &p.buttons {
+                let (x, y) = r.center();
+                assert_eq!(p.hit(x, y), Some(a));
+            }
+        }
     }
 }

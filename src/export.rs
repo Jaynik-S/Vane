@@ -41,6 +41,26 @@ impl Mode {
     }
 }
 
+pub fn suggested_name(input: &Path, mode: Mode, dir: Option<&Path>) -> String {
+    let stem = input.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = mode.extension(input);
+    let base = format!("{stem} - clip.{ext}");
+    let Some(dir) = dir.filter(|d| d.is_dir()) else {
+        return base;
+    };
+    if !dir.join(&base).exists() {
+        return base;
+    }
+    let mut n = 2u32;
+    loop {
+        let candidate = format!("{stem} - clip {n}.{ext}");
+        if !dir.join(&candidate).exists() {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
 fn ffmpeg() -> Result<PathBuf, String> {
     let local = env::current_exe()
         .map_err(|e| e.to_string())?
@@ -349,5 +369,56 @@ mod tests {
         assert_eq!(outcome, Outcome::Cancelled);
         assert!(!called);
         assert!(!dest.exists());
+    }
+
+    #[test]
+    fn suggested_name_deduplicates_collisions() {
+        let dir = env::temp_dir().join(format!(
+            "vane-suggested-name-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let input = Path::new("sample.MOV");
+
+        // No dir / empty dir -> no collision.
+        assert_eq!(suggested_name(input, Mode::Fast, None), "sample - clip.mov");
+        assert_eq!(
+            suggested_name(input, Mode::Fast, Some(&dir)),
+            "sample - clip.mov"
+        );
+        assert_eq!(
+            suggested_name(input, Mode::Precise, Some(&dir)),
+            "sample - clip.mp4"
+        );
+
+        // First collision -> clip 2.
+        fs::write(dir.join("sample - clip.mov"), b"").unwrap();
+        assert_eq!(
+            suggested_name(input, Mode::Fast, Some(&dir)),
+            "sample - clip 2.mov"
+        );
+
+        // Multiple collisions -> clip 3.
+        fs::write(dir.join("sample - clip 2.mov"), b"").unwrap();
+        assert_eq!(
+            suggested_name(input, Mode::Fast, Some(&dir)),
+            "sample - clip 3.mov"
+        );
+
+        // Gap filling: clip + clip 3 -> clip 2.
+        fs::write(dir.join("sample - clip 3.mov"), b"").unwrap();
+        fs::remove_file(dir.join("sample - clip 2.mov")).unwrap();
+        assert_eq!(
+            suggested_name(input, Mode::Fast, Some(&dir)),
+            "sample - clip 2.mov"
+        );
+
+        let _ = fs::remove_file(dir.join("sample - clip.mov"));
+        let _ = fs::remove_file(dir.join("sample - clip 3.mov"));
+        let _ = fs::remove_dir(&dir);
     }
 }

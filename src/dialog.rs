@@ -1,17 +1,16 @@
-use crate::{canvas::Canvas, window};
+use crate::{canvas::Canvas, popup, window};
 use std::{
     ffi::{OsString, c_void},
     os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
     ptr::{null, null_mut},
-    sync::OnceLock,
 };
 use vane::ui::Rect;
 use windows_sys::{
     Win32::{
         Foundation::*,
-        Graphics::{Dwm::*, Gdi::*},
-        System::{Com::*, LibraryLoader::GetModuleHandleW},
+        Graphics::Gdi::*,
+        System::Com::*,
         UI::{
             Controls::{Dialogs::*, WM_MOUSELEAVE},
             Input::KeyboardAndMouse::*,
@@ -27,17 +26,11 @@ const PAD_Y: f32 = 6.;
 const ROW_H: f32 = 28.;
 const ROW_GAP: f32 = 2.;
 
-const MENU_BG: u32 = 0xff1c100b;
-const MENU_SILK: [(f32, u32); 3] = [(0.0, 0xff22140d), (0.5, 0xff200e14), (1.0, 0xff32180d)];
-const MENU_SHEEN: [(f32, u32); 2] = [(0.0, 0x18ffd29a), (1.0, 0x00ffd29a)];
-const MENU_BORDER: u32 = 0x48ffd29a;
 const ROW_SELECTED: u32 = 0x22ff9d47;
 const ROW_SELECTED_HOT: u32 = 0x38ff9d47;
 const ROW_HOT: u32 = 0x24ffd29a;
 const DOT_GLOW: u32 = 0x68ff9d47;
 const DOT_GOLD: u32 = 0xffffe297;
-const TEXT_SELECTED: u32 = 0xffffd29a;
-const TEXT_HOT: u32 = 0xfffff7e8;
 const TEXT_IDLE: u32 = 0xffe4d5c3;
 
 pub fn choose(
@@ -356,39 +349,9 @@ impl PopupState<'_> {
             self.height,
             0.,
             self.scale,
-            MENU_BG,
+            popup::BG,
             |c| {
-                c.gradient_rect(
-                    Rect {
-                        x: 0.,
-                        y: 0.,
-                        w: self.width,
-                        h: self.height,
-                    },
-                    false,
-                    &MENU_SILK,
-                );
-                c.gradient_rect(
-                    Rect {
-                        x: 0.,
-                        y: 0.,
-                        w: self.width,
-                        h: 20.,
-                    },
-                    true,
-                    &MENU_SHEEN,
-                );
-                c.rounded_stroke(
-                    Rect {
-                        x: 0.5,
-                        y: 0.5,
-                        w: self.width - 1.,
-                        h: self.height - 1.,
-                    },
-                    7.5,
-                    1.0,
-                    MENU_BORDER,
-                );
+                popup::paint_surface(c, self.width, self.height, 20.);
                 for (i, label) in self.labels.iter().enumerate() {
                     let row_y = PAD_Y + i as f32 * (ROW_H + ROW_GAP);
                     let row = Rect {
@@ -419,9 +382,9 @@ impl PopupState<'_> {
                         h: ROW_H,
                     };
                     let (weight, color) = if selected {
-                        (600, TEXT_SELECTED)
+                        (600, popup::BRASS)
                     } else if hot {
-                        (500, TEXT_HOT)
+                        (500, popup::FG)
                     } else {
                         (500, TEXT_IDLE)
                     };
@@ -475,102 +438,93 @@ fn measure_max_width(hwnd: HWND, labels: &[String], scale: f32) -> f32 {
     }
 }
 
-unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    unsafe {
-        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PopupState<'_>;
-        if ptr.is_null() {
-            return DefWindowProcW(hwnd, msg, w, l);
-        }
-        let state = &mut *ptr;
-        match msg {
-            WM_ERASEBKGND => return 1,
-            WM_PAINT => state.paint(hwnd),
-            WM_SETCURSOR if l as u16 == HTCLIENT as u16 => {
-                let icon = if state.hover.is_some() {
-                    IDC_HAND
-                } else {
-                    IDC_ARROW
-                };
-                SetCursor(LoadCursorW(null_mut(), icon));
-                return 1;
-            }
-            WM_MOUSEMOVE => {
-                let y = (l >> 16) as i16 as f32 / state.scale;
-                let hit = state.row_at(y);
-                if hit != state.hover {
-                    state.hover = hit;
-                    InvalidateRect(hwnd, null(), 0);
+impl popup::PopupHandler for PopupState<'_> {
+    fn is_done(&self) -> bool {
+        self.done
+    }
+
+    fn dismiss(&mut self) {
+        self.done = true;
+    }
+
+    fn dismiss_on_wheel(&self) -> bool {
+        true
+    }
+
+    fn handle_message(&mut self, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
+        unsafe {
+            match msg {
+                WM_PAINT => self.paint(hwnd),
+                WM_SETCURSOR if l as u16 == HTCLIENT as u16 => {
+                    let icon = if self.hover.is_some() {
+                        IDC_HAND
+                    } else {
+                        IDC_ARROW
+                    };
+                    SetCursor(LoadCursorW(null_mut(), icon));
+                    return Some(1);
                 }
-                TrackMouseEvent(&mut TRACKMOUSEEVENT {
-                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_LEAVE,
-                    hwndTrack: hwnd,
-                    dwHoverTime: 0,
-                });
-            }
-            WM_MOUSELEAVE => {
-                if state.hover.take().is_some() {
-                    InvalidateRect(hwnd, null(), 0);
-                }
-            }
-            WM_LBUTTONDOWN => {
-                let y = (l >> 16) as i16 as f32 / state.scale;
-                if let Some(idx) = state.row_at(y) {
-                    state.result = Some(idx);
-                }
-                state.done = true;
-            }
-            WM_KEYDOWN => match w as u16 {
-                VK_ESCAPE => state.done = true,
-                VK_UP => {
-                    state.step(-1);
-                    InvalidateRect(hwnd, null(), 0);
-                }
-                VK_DOWN => {
-                    state.step(1);
-                    InvalidateRect(hwnd, null(), 0);
-                }
-                VK_HOME if !state.labels.is_empty() => {
-                    state.hover = Some(0);
-                    InvalidateRect(hwnd, null(), 0);
-                }
-                VK_END if !state.labels.is_empty() => {
-                    state.hover = Some(state.labels.len() - 1);
-                    InvalidateRect(hwnd, null(), 0);
-                }
-                VK_RETURN | VK_SPACE => {
-                    state.result = state.hover.or_else(|| {
-                        (state.selected < state.labels.len()).then_some(state.selected)
+                WM_MOUSEMOVE => {
+                    let y = (l >> 16) as i16 as f32 / self.scale;
+                    let hit = self.row_at(y);
+                    if hit != self.hover {
+                        self.hover = hit;
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                    TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
                     });
-                    state.done = true;
                 }
-                _ => (),
-            },
-            WM_ACTIVATE if (w & 0xffff) as u32 == WA_INACTIVE => state.done = true,
-            WM_CANCELMODE | WM_KILLFOCUS => state.done = true,
-            _ => return DefWindowProcW(hwnd, msg, w, l),
+                WM_MOUSELEAVE => {
+                    if self.hover.take().is_some() {
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                }
+                WM_LBUTTONDOWN => {
+                    let y = (l >> 16) as i16 as f32 / self.scale;
+                    if let Some(idx) = self.row_at(y) {
+                        self.result = Some(idx);
+                    }
+                    self.done = true;
+                }
+                WM_KEYDOWN => match w as u16 {
+                    VK_ESCAPE => self.done = true,
+                    VK_UP => {
+                        self.step(-1);
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                    VK_DOWN => {
+                        self.step(1);
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                    VK_HOME if !self.labels.is_empty() => {
+                        self.hover = Some(0);
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                    VK_END if !self.labels.is_empty() => {
+                        self.hover = Some(self.labels.len() - 1);
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                    VK_RETURN | VK_SPACE => {
+                        self.result = self.hover.or_else(|| {
+                            (self.selected < self.labels.len()).then_some(self.selected)
+                        });
+                        self.done = true;
+                    }
+                    _ => (),
+                },
+                _ => return None,
+            }
+            Some(0)
         }
-        0
     }
 }
 
-fn ensure_popup_class() -> bool {
-    static REGISTERED: OnceLock<bool> = OnceLock::new();
-    *REGISTERED.get_or_init(|| unsafe {
-        let instance = GetModuleHandleW(null());
-        let class = WNDCLASSW {
-            lpfnWndProc: Some(popup_proc),
-            hInstance: instance,
-            lpszClassName: w!("Vane.PopupMenu"),
-            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            ..Default::default()
-        };
-        RegisterClassW(&class) != 0
-    })
-}
-
 pub fn menu(hwnd: HWND, labels: &[String], selected: usize, anchor: Option<Rect>) -> Option<usize> {
-    if labels.is_empty() || !ensure_popup_class() {
+    if labels.is_empty() {
         return None;
     }
     let scale = window::scale(hwnd);
@@ -586,8 +540,8 @@ pub fn menu(hwnd: HWND, labels: &[String], selected: usize, anchor: Option<Rect>
     let pw = (width * scale).round() as i32;
     let ph = (height * scale).round() as i32;
 
-    unsafe {
-        let (mut x, mut y, ref_pt) = if let Some(rect) = anchor {
+    let (x, y, ref_pt) = unsafe {
+        if let Some(rect) = anchor {
             let mut pt = POINT {
                 x: ((rect.x + rect.w / 2.) * scale).round() as i32,
                 y: (rect.y * scale).round() as i32,
@@ -599,132 +553,22 @@ pub fn menu(hwnd: HWND, labels: &[String], selected: usize, anchor: Option<Rect>
             let mut pt = POINT::default();
             GetCursorPos(&mut pt);
             (pt.x, pt.y - ph, pt)
-        };
-
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        let monitor = MonitorFromPoint(ref_pt, MONITOR_DEFAULTTONEAREST);
-        if GetMonitorInfoW(monitor, &mut info) != 0 {
-            let margin = (6. * scale).round() as i32;
-            let work = info.rcWork;
-            if y < work.top + margin {
-                y = if anchor.is_some() {
-                    work.top + margin
-                } else {
-                    ref_pt.y.min(work.bottom - margin - ph)
-                };
-            }
-            x = x.clamp(
-                work.left + margin,
-                (work.right - margin - pw).max(work.left + margin),
-            );
-            y = y.clamp(
-                work.top + margin,
-                (work.bottom - margin - ph).max(work.top + margin),
-            );
         }
+    };
+    let margin = (6. * scale).round() as i32;
+    let pos = popup::clamp_to_monitor((x, y), (pw, ph), ref_pt, margin, anchor.is_none());
 
-        let instance = GetModuleHandleW(null());
-        let popup = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-            w!("Vane.PopupMenu"),
-            null(),
-            WS_POPUP | WS_CLIPSIBLINGS,
-            x,
-            y,
-            pw,
-            ph,
-            hwnd,
-            null_mut(),
-            instance,
-            null(),
-        );
-        if popup.is_null() {
-            return None;
-        }
-
-        let dark: i32 = 1;
-        DwmSetWindowAttribute(
-            popup,
-            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-            (&dark as *const i32).cast(),
-            4,
-        );
-        let corner = DWMWCP_ROUND;
-        DwmSetWindowAttribute(
-            popup,
-            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-            (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
-            4,
-        );
-        // Warm muted bronze 1px border harmonizing with Sundial silk.
-        let border: u32 = 0x0024344c; // RGB(0x4c, 0x34, 0x24)
-        DwmSetWindowAttribute(
-            popup,
-            DWMWA_BORDER_COLOR as u32,
-            (&border as *const u32).cast(),
-            4,
-        );
-
-        let mut state = PopupState {
-            labels,
-            selected,
-            hover: None,
-            result: None,
-            done: false,
-            right_aligned,
-            scale,
-            width,
-            height,
-        };
-        SetWindowLongPtrW(
-            popup,
-            GWLP_USERDATA,
-            (&mut state as *mut PopupState<'_>) as isize,
-        );
-        ShowWindow(popup, SW_SHOW);
-        UpdateWindow(popup);
-
-        let mut msg = MSG::default();
-        while !state.done {
-            let status = GetMessageW(&mut msg, null_mut(), 0, 0);
-            if status <= 0 {
-                if status == 0 {
-                    PostQuitMessage(msg.wParam as i32);
-                }
-                break;
-            }
-            if msg.hwnd == hwnd && msg.message == WM_CLOSE {
-                state.done = true;
-                PostMessageW(hwnd, WM_CLOSE, msg.wParam, msg.lParam);
-                break;
-            }
-            if msg.hwnd == hwnd && msg.message == WM_TIMER && msg.wParam == 2 {
-                continue;
-            }
-            if msg.hwnd != popup
-                && matches!(
-                    msg.message,
-                    WM_LBUTTONDOWN
-                        | WM_RBUTTONDOWN
-                        | WM_MBUTTONDOWN
-                        | WM_NCLBUTTONDOWN
-                        | WM_NCRBUTTONDOWN
-                        | WM_MOUSEWHEEL
-                )
-            {
-                state.done = true;
-                break;
-            }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-
-        SetWindowLongPtrW(popup, GWLP_USERDATA, 0);
-        DestroyWindow(popup);
-        PostMessageW(hwnd, vane::player::WAKE, 0, 0);
-        state.result
-    }
+    let mut state = PopupState {
+        labels,
+        selected,
+        hover: None,
+        result: None,
+        done: false,
+        right_aligned,
+        scale,
+        width,
+        height,
+    };
+    popup::run(hwnd, pos, (pw, ph), &mut state);
+    state.result
 }
