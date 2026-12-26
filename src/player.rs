@@ -133,6 +133,40 @@ extern "C" fn wakeup(hwnd: Handle) {
     }
 }
 
+fn init_options<'a>(
+    wid: &'a str,
+    hwdec: bool,
+    volume: &'a str,
+    muted: bool,
+) -> [(&'static str, &'a str); 22] {
+    [
+        ("wid", wid),
+        ("config", "no"),
+        ("load-scripts", "no"),
+        ("osc", "no"),
+        ("osd-level", "0"),
+        ("input-default-bindings", "no"),
+        ("input-vo-keyboard", "no"),
+        ("cursor-autohide", "no"),
+        ("keep-open", "yes"),
+        ("vo", "gpu"),
+        ("gpu-api", "d3d11"),
+        ("swapchain-depth", "1"),
+        // Let mpv size the native hwdec surface pool for the VO queue + codec DPB;
+        // clamping this too low starves AV1/VP9 D3D11VA fixed pools and drops ref frames.
+        ("hwdec-extra-frames", "auto"),
+        ("scale", "bilinear"),
+        ("dscale", "bilinear"),
+        ("hwdec", if hwdec { "auto" } else { "no" }),
+        ("vd-lavc-threads", "4"),
+        ("cache", "no"),
+        ("demuxer-readahead-secs", "0.25"),
+        ("volume-max", "100"),
+        ("volume", volume),
+        ("mute", if muted { "yes" } else { "no" }),
+    ]
+}
+
 impl Player {
     /// # Safety
     /// Both windows must belong to this process and outlive playback.
@@ -152,30 +186,7 @@ impl Player {
         let player = Self { api, handle };
         let wid = (video as isize).to_string();
         let volume = volume.clamp(0, 100).to_string();
-        for (key, value) in [
-            ("wid", wid.as_str()),
-            ("config", "no"),
-            ("load-scripts", "no"),
-            ("osc", "no"),
-            ("osd-level", "0"),
-            ("input-default-bindings", "no"),
-            ("input-vo-keyboard", "no"),
-            ("cursor-autohide", "no"),
-            ("keep-open", "yes"),
-            ("vo", "gpu"),
-            ("gpu-api", "d3d11"),
-            ("swapchain-depth", "1"),
-            ("hwdec-extra-frames", "3"),
-            ("scale", "bilinear"),
-            ("dscale", "bilinear"),
-            ("hwdec", if hwdec { "auto" } else { "no" }),
-            ("vd-lavc-threads", "4"),
-            ("cache", "no"),
-            ("demuxer-readahead-secs", "0.25"),
-            ("volume-max", "100"),
-            ("volume", volume.as_str()),
-            ("mute", if muted { "yes" } else { "no" }),
-        ] {
+        for (key, value) in init_options(&wid, hwdec, &volume, muted) {
             let k = CString::new(key).unwrap();
             let v = CString::new(value).unwrap();
             api.check(unsafe { (api.option)(handle, k.as_ptr(), v.as_ptr()) })
@@ -276,5 +287,24 @@ impl Drop for Player {
             (self.api.wakeup)(self.handle, None, null_mut());
             (self.api.destroy)(self.handle);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::init_options;
+
+    #[test]
+    fn init_options_uses_auto_hwdec_surface_pool_and_toggles_flags() {
+        let opts = init_options("42", true, "80", false);
+        assert!(opts.contains(&("hwdec-extra-frames", "auto")));
+        assert!(opts.contains(&("hwdec", "auto")));
+        assert!(opts.contains(&("volume", "80")));
+        assert!(opts.contains(&("mute", "no")));
+
+        let sw = init_options("42", false, "0", true);
+        assert!(sw.contains(&("hwdec-extra-frames", "auto")));
+        assert!(sw.contains(&("hwdec", "no")));
+        assert!(sw.contains(&("mute", "yes")));
     }
 }

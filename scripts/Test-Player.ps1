@@ -80,6 +80,9 @@ try {
         foreach ($pattern in 'VO: \[gpu\]', 'target="5\.000000"', 'target="-5\.000000"', 'video=playing \(paused\)', 'speed=4 -> 1') {
             if ($trace -notmatch $pattern) { throw "Missing $pattern in $log" }
         }
+        foreach ($forbidden in 'Static surface pool size exceeded', 'Error while decoding frame') {
+            if ($trace -match $forbidden) { throw "Unexpected $forbidden in $log" }
+        }
         $positions = [regex]::Matches($trace, 'playback restart complete @ ([\d.]+),.*video=playing \(paused\)') |
             ForEach-Object { [double]::Parse($_.Groups[1].Value, [cultureinfo]::InvariantCulture) }
         if ($positions.Count -lt 3) { throw "Missing paused seek positions in $log" }
